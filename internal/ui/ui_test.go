@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"fmt"
+	"math/rand"
 	"strings"
 	"testing"
 	"time"
@@ -360,5 +362,76 @@ func TestPresetCommandStripLocalAndYTFallback(t *testing.T) {
 	}
 	if len(m.queue.Items) != 1 || m.queue.Items[0].Title != "Take On Me" {
 		t.Fatalf("expected YT fallback track in queue, got %+v", m.queue.Items)
+	}
+}
+
+func TestPresetVarietyCapArtistSeparationAndTags(t *testing.T) {
+	var songs []library.Song
+
+	// Simulate catalog skew: 100 Dave Matthews Band tracks vs 25 other artists with 3 tracks each.
+	for i := 0; i < 100; i++ {
+		songs = append(songs, library.Song{
+			Path:   fmt.Sprintf("/Volumes/music/Dave Matthews Band/Live/%02d Track.mp3", i+1),
+			Title:  fmt.Sprintf("DMB Track %d", i+1),
+			Artist: "Dave Matthews Band",
+			Album:  "Live",
+			Genre:  "Indie",
+		})
+	}
+	for a := 0; a < 25; a++ {
+		artist := fmt.Sprintf("Indie Artist %02d", a+1)
+		for tr := 0; tr < 3; tr++ {
+			songs = append(songs, library.Song{
+				Path:   fmt.Sprintf("/Volumes/music/%s/Album/%02d Song.mp3", artist, tr+1),
+				Title:  fmt.Sprintf("Song %d", tr+1),
+				Artist: artist,
+				Album:  "Album",
+				Genre:  "Indie Rock",
+			})
+		}
+	}
+
+	preset, ok := FindPreset("3") // INDIE
+	if !ok {
+		t.Fatal("expected INDIE preset '3' to exist")
+	}
+
+	rng := rand.New(rand.NewSource(42))
+	picked := MatchPresetSongs(songs, preset, rng, 50)
+	if len(picked) != 50 {
+		t.Fatalf("expected 50 tracks, got %d", len(picked))
+	}
+
+	counts := make(map[string]int)
+	for i, s := range picked {
+		counts[s.Artist]++
+		if i > 0 && picked[i-1].Artist == s.Artist {
+			t.Fatalf("found back-to-back repeat of artist %q at indices %d and %d", s.Artist, i-1, i)
+		}
+	}
+	if counts["Dave Matthews Band"] > 2 {
+		t.Fatalf("expected DMB to be capped at <= 2 tracks out of 50, got %d", counts["Dave Matthews Band"])
+	}
+	if len(counts) < 25 {
+		t.Fatalf("expected high artist variety (>=25 unique artists), got %d", len(counts))
+	}
+
+	// Verify explicit Year tags override artist decade keywords (1998 Metallica -> 90s, not 80s)
+	yearSongs := []library.Song{
+		{Path: "/Volumes/music/Metallica/Garage Inc/Track.mp3", Title: "Whiskey in the Jar", Artist: "Metallica", Album: "Garage Inc", Year: 1998},
+		{Path: "/Volumes/music/Miles Davis/Kind of Blue/So What.mp3", Title: "So What", Artist: "Miles Davis", Album: "Kind of Blue", Genre: "Jazz", Year: 1959},
+	}
+	p80s, _ := FindPreset("8")
+	p90s, _ := FindPreset("9")
+	pLounge, _ := FindPreset("5")
+
+	if got := MatchPresetSongs(yearSongs, p80s, rng, 50); len(got) != 0 {
+		t.Fatalf("expected 1998 Metallica track not to match 80s preset, got %+v", got)
+	}
+	if got := MatchPresetSongs(yearSongs, p90s, rng, 50); len(got) != 1 || got[0].Artist != "Metallica" {
+		t.Fatalf("expected 1998 Metallica track to match 90s preset by Year tag, got %+v", got)
+	}
+	if got := MatchPresetSongs(yearSongs, pLounge, rng, 50); len(got) != 1 || got[0].Artist != "Miles Davis" {
+		t.Fatalf("expected Jazz-tagged Miles Davis track to match LOUNGE preset by Genre tag, got %+v", got)
 	}
 }

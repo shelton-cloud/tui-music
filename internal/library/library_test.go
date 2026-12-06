@@ -287,3 +287,47 @@ func TestResolveSongPathCrossOSAndFavorites(t *testing.T) {
 		t.Fatalf("expected resolved path %q, got %q", wantResolved, resolved[0].Path)
 	}
 }
+
+func TestNormalizeSongPathAndCompilationMetadata(t *testing.T) {
+	// 1. Untagged .m4a under clean Artist/Album/Track path
+	m4a := Song{
+		Path:   "/Volumes/music/A Rocket To The Moon/Greetings from... - EP/01 If Only They Knew.m4a",
+		Title:  "01 If Only They Knew.m4a",
+		Artist: "Unknown Artist",
+		Album:  "Unknown Album",
+	}
+	norm := NormalizeSong(m4a)
+	if norm.Artist != "A Rocket To The Moon" {
+		t.Fatalf("expected artist 'A Rocket To The Moon', got %q", norm.Artist)
+	}
+	if norm.Album != "Greetings from... - EP" {
+		t.Fatalf("expected album 'Greetings from... - EP', got %q", norm.Album)
+	}
+	if norm.Title != "If Only They Knew" {
+		t.Fatalf("expected cleaned title 'If Only They Knew', got %q", norm.Title)
+	}
+
+	// TrackFromSong should automatically normalize for the queue & Now Playing view
+	tr := TrackFromSong(m4a)
+	if tr.Artist != "A Rocket To The Moon" || tr.Title != "If Only They Knew" {
+		t.Fatalf("expected TrackFromSong to normalize metadata, got %+v", tr)
+	}
+
+	// 2. Compilation folder ("90's Music") with "00 - Artist - Title (Year).mp3" filename
+	comp := Song{
+		Path:   "/Volumes/music/90's Music/90's Music/00 - 2Pac - Keep Ya Head Up (1994).mp3",
+		Title:  "00 - 2Pac - Keep Ya Head Up (1994).mp3",
+		Artist: "90's Music",
+		Album:  "90's Music",
+	}
+	normComp := NormalizeSong(comp)
+	if normComp.Artist != "2Pac" {
+		t.Fatalf("expected compilation artist '2Pac', got %q", normComp.Artist)
+	}
+	if normComp.Title != "Keep Ya Head Up" {
+		t.Fatalf("expected compilation title 'Keep Ya Head Up', got %q", normComp.Title)
+	}
+	if normComp.Year != 1994 {
+		t.Fatalf("expected extracted year 1994, got %d", normComp.Year)
+	}
+}

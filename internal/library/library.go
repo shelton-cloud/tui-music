@@ -9,7 +9,9 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,12 +19,15 @@ import (
 )
 
 // Song represents a single indexed track in songs.json.
-// Field order matches the songs.json contract: path, title, artist, album.
+// Field order matches the songs.json contract: path, title, artist, album,
+// with optional genre and year tags populated during library scans.
 type Song struct {
 	Path   string `json:"path"`
 	Title  string `json:"title"`
 	Artist string `json:"artist"`
 	Album  string `json:"album"`
+	Genre  string `json:"genre,omitempty"`
+	Year   int    `json:"year,omitempty"`
 }
 
 // Track represents an item in the playback queue (either a local Song or a stream).
@@ -306,17 +311,18 @@ func ToggleFavorite(favorites []Track, target Track) ([]Track, bool) {
 	return updated, true
 }
 
-// TrackFromSong converts a library Song into a playable queue Track.
+// TrackFromSong converts a library Song into a playable queue Track with normalized metadata.
 func TrackFromSong(s Song) Track {
-	title := s.Title
+	norm := NormalizeSong(s)
+	title := norm.Title
 	if title == "" {
-		title = filepath.Base(s.Path)
+		title = filepath.Base(norm.Path)
 	}
-	artist := s.Artist
+	artist := norm.Artist
 	if artist == "" {
 		artist = "Unknown Artist"
 	}
-	album := s.Album
+	album := norm.Album
 	if album == "" {
 		album = "Unknown Album"
 	}
@@ -324,7 +330,7 @@ func TrackFromSong(s Song) Track {
 		Title:   title,
 		Artist:  artist,
 		Album:   album,
-		Source:  s.Path,
+		Source:  norm.Path,
 		IsLocal: true,
 	}
 }
@@ -367,8 +373,124 @@ var supportedExtensions = map[string]bool{
 	".ogg":  true,
 }
 
-// GetMetadata extracts artist, title, and album from an audio file using pure-Go tag reading,
-// falling back to the filename and "Unknown Artist" / "Unknown Album" exactly like scanner.py.
+var (
+	leadingTrackNumRe = regexp.MustCompile(`^(?:\d{1,2}\s*-\s*)?\d{1,3}(?:\s*[-._]\s*|\s+)`)
+	trailingYearRe    = regexp.MustCompile(`\s*[\(\[]((?:19|20)\d{2})[\)\]]\s*$`)
+)
+
+func hasAudioExtension(name string) bool {
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(name)))
+	return supportedExtensions[ext] || ext == ".mp4"
+}
+
+func stripAudioExtension(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if hasAudioExtension(trimmed) {
+		return strings.TrimSpace(strings.TrimSuffix(trimmed, filepath.Ext(trimmed)))
+	}
+	return trimmed
+}
+
+func cleanTrackFilename(name string) string {
+	cleaned := stripAudioExtension(name)
+	cleaned = leadingTrackNumRe.ReplaceAllString(cleaned, "")
+	cleaned = strings.TrimSpace(cleaned)
+	if cleaned == "" {
+		return stripAudioExtension(name)
+	}
+	return cleaned
+}
+
+func extractTrailingYear(text string) (int, string) {
+	m := trailingYearRe.FindStringSubmatch(text)
+	if len(m) != 2 {
+		return 0, strings.TrimSpace(text)
+	}
+	yr, err := strconv.Atoi(m[1])
+	if err != nil || yr < 1920 || yr > 2035 {
+		return 0, strings.TrimSpace(text)
+	}
+	stripped := strings.TrimSpace(trailingYearRe.ReplaceAllString(text, ""))
+	return yr, stripped
+}
+
+func isCompilationArtist(artist string) bool {
+	a := strings.ToLower(strings.TrimSpace(artist))
+	if a == "" || a == "unknown artist" || a == "various artists" || a == "various" || a == "compilation" || a == "soundtrack" {
+		return true
+	}
+	for _, token := range []string{"60's", "60s", "70's", "70s", "80's", "80s", "90's", "90s", "00's", "00s", "2000s"} {
+		if a == token || a == token+" music" || a == token+" hits" {
+			return true
+		}
+	}
+	return false
+}
+
+// NormalizeSong cleans up missing, placeholder, or filename-derived NAS track metadata
+// without performing any disk I/O. It recovers Artist/Album from clean Artist/Album/Track
+// paths, parses "Artist - Title (Year)" filenames inside compilation folders (e.g., "90's Music"),
+// and strips leading track numbers and audio extensions from raw filename titles.
+func NormalizeSong(s Song) Song {
+	norm := s
+	norm.Title = strings.TrimSpace(norm.Title)
+	norm.Artist = strings.TrimSpace(norm.Artist)
+	norm.Album = strings.TrimSpace(norm.Album)
+	norm.Genre = strings.TrimSpace(norm.Genre)
+
+	// 1. Recover missing Artist / Album from structured .../Artist/Album/Track.ext paths
+	artist, album := deriveArtistAlbum(norm)
+	norm.Artist = artist
+	norm.Album = album
+
+	baseClean := cleanTrackFilename(filepath.Base(norm.Path))
+
+	// 2. For compilation folders (e.g., "90's Music", "Various Artists") or missing artists,
+	// parse "Artist - Title (Year)" out of the filename when present.
+	if isCompilationArtist(norm.Artist) {
+		if parts := strings.SplitN(baseClean, " - ", 2); len(parts) == 2 {
+			parsedArtist := strings.TrimSpace(parts[0])
+			parsedTitle := strings.TrimSpace(parts[1])
+			if parsedArtist != "" && !isCompilationArtist(parsedArtist) {
+				norm.Artist = parsedArtist
+				if norm.Title == "" || hasAudioExtension(norm.Title) || strings.EqualFold(norm.Title, filepath.Base(norm.Path)) {
+					norm.Title = parsedTitle
+				}
+			}
+		}
+	}
+
+	// 3. Clean raw filenames used as Title (e.g., "01 If Only They Knew.m4a" -> "If Only They Knew")
+	if norm.Title == "" || hasAudioExtension(norm.Title) {
+		norm.Title = baseClean
+	}
+
+	// 4. Extract trailing "(YYYY)" year if Year is missing (common in compilation filenames)
+	if norm.Year == 0 {
+		if yr, stripped := extractTrailingYear(norm.Title); yr > 0 {
+			norm.Year = yr
+			if stripped != "" {
+				norm.Title = stripped
+			}
+		} else if yr, _ := extractTrailingYear(baseClean); yr > 0 {
+			norm.Year = yr
+		}
+	}
+
+	if norm.Title == "" {
+		norm.Title = filepath.Base(norm.Path)
+	}
+	if norm.Artist == "" {
+		norm.Artist = "Unknown Artist"
+	}
+	if norm.Album == "" {
+		norm.Album = "Unknown Album"
+	}
+	return norm
+}
+
+// GetMetadata extracts artist, title, album, genre, and year from an audio file using pure-Go tag reading,
+// falling back to the filename and "Unknown Artist" / "Unknown Album" when tags are unavailable.
 func GetMetadata(filePath string) Song {
 	meta := Song{
 		Path:   filePath,
@@ -395,9 +517,17 @@ func GetMetadata(filePath string) Song {
 		}
 		if a := strings.TrimSpace(m.Artist()); a != "" {
 			meta.Artist = a
+		} else if aa := strings.TrimSpace(m.AlbumArtist()); aa != "" {
+			meta.Artist = aa
 		}
 		if al := strings.TrimSpace(m.Album()); al != "" {
 			meta.Album = al
+		}
+		if g := strings.TrimSpace(m.Genre()); g != "" {
+			meta.Genre = g
+		}
+		if y := m.Year(); y >= 1900 && y <= 2100 {
+			meta.Year = y
 		}
 	}
 
@@ -405,6 +535,8 @@ func GetMetadata(filePath string) Song {
 }
 
 // ScanLibrary walks rootPath for supported audio files and returns their metadata.
+// When files are nested under Artist/Album/Track.ext beneath rootPath, missing tags are
+// enriched from the folder structure and cleaned filenames.
 // If scanLimit > 0, scanning stops once scanLimit songs have been indexed.
 func ScanLibrary(rootPath string, scanLimit int) ([]Song, error) {
 	songs := make([]Song, 0)
@@ -424,7 +556,13 @@ func ScanLibrary(rootPath string, scanLimit int) ([]Song, error) {
 			return nil
 		}
 
-		songs = append(songs, GetMetadata(path))
+		meta := GetMetadata(path)
+		if rel, relErr := filepath.Rel(rootPath, path); relErr == nil {
+			if len(strings.Split(filepath.ToSlash(rel), "/")) >= 3 {
+				meta = NormalizeSong(meta)
+			}
+		}
+		songs = append(songs, meta)
 		count++
 		if count%10 == 0 {
 			fmt.Printf("Indexed %d songs...\n", count)
@@ -489,7 +627,8 @@ func NewTree(songs []Song) *Tree {
 	var artistOrder []string
 
 	for _, s := range songs {
-		artist, album := deriveArtistAlbum(s)
+		norm := NormalizeSong(s)
+		artist, album := norm.Artist, norm.Album
 		ag, ok := artists[artist]
 		if !ok {
 			ag = &artistGroup{
@@ -505,7 +644,7 @@ func NewTree(songs []Song) *Tree {
 			ag.albums[album] = alg
 			ag.albumOrder = append(ag.albumOrder, album)
 		}
-		alg.tracks = append(alg.tracks, s)
+		alg.tracks = append(alg.tracks, norm)
 	}
 
 	sort.Slice(artistOrder, func(i, j int) bool {

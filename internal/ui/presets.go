@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"math/rand"
+	"sort"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -12,8 +13,9 @@ import (
 )
 
 // Preset defines one static hardware-style station button (keys 1-9, 0) on the command strip.
-// Each preset filters the local NAS library using static artist/album/path keywords and
-// falls back to a curated YouTube Music search query when the NAS is offline.
+// Each preset filters the local NAS library using embedded genre/year tags plus curated
+// artist/album/path keywords, deals tracks round-robin by artist for maximum variety,
+// and falls back to a curated YouTube Music search query when the NAS is offline.
 type Preset struct {
 	Key        string
 	Label      string
@@ -21,10 +23,16 @@ type Preset struct {
 	FullName   string
 	Group      string // "genre" (1-5) or "decade" (6-0)
 	YTQuery    string
+	Genres     []string // Optional ID3/MP4 genre tag substrings (case-insensitive)
+	YearMin    int      // Optional inclusive start year for decade presets
+	YearMax    int      // Optional inclusive end year for decade presets
 	Keywords   []string
 }
 
-const maxPresetQueueTracks = 50
+const (
+	maxPresetQueueTracks    = 50
+	defaultMaxTracksPerArtist = 2
+)
 
 // DefaultPresets defines the 10 static command-strip presets arranged in keyboard order (1-9, 0):
 //   - Keys 1-5: Genre / Style bank (Rock, Metal, Indie, Beats, Lounge)
@@ -37,6 +45,7 @@ var DefaultPresets = []Preset{
 		FullName:   "Alt & Modern Rock",
 		Group:      "genre",
 		YTQuery:    "alternative modern rock greatest hits",
+		Genres:     []string{"rock", "alternative", "alt-rock", "alt rock", "post-hardcore", "progressive rock", "hard rock", "grunge"},
 		Keywords: []string{
 			"foo fighters", "incubus", "coheed and cambria", "thrice", "dredg",
 			"muse", "radiohead", "the mars volta", "circa survive", "the dear hunter",
@@ -52,6 +61,7 @@ var DefaultPresets = []Preset{
 		FullName:   "Metal & Heavy",
 		Group:      "genre",
 		YTQuery:    "heavy metal hard rock playlist",
+		Genres:     []string{"metal", "heavy metal", "metalcore", "nu-metal", "nu metal", "hardcore", "thrash", "death metal"},
 		Keywords: []string{
 			"metallica", "pantera", "tool", "deftones", "sevendust", "korn",
 			"limp bizkit", "killswitch engage", "atreyu", "underoath",
@@ -68,6 +78,7 @@ var DefaultPresets = []Preset{
 		FullName:   "Indie, Jam & Chill",
 		Group:      "genre",
 		YTQuery:    "indie acoustic jam band chill mix",
+		Genres:     []string{"indie", "acoustic", "jam", "folk", "singer-songwriter", "singer/songwriter", "americana", "chill"},
 		Keywords: []string{
 			"dave matthews", "john mayer", "death cab for cutie", "minus the bear",
 			"coldplay", "copeland", "mutemath", "the fray", "the derek trucks band",
@@ -83,6 +94,7 @@ var DefaultPresets = []Preset{
 		FullName:   "Hip-Hop & Electronic",
 		Group:      "genre",
 		YTQuery:    "classic hip hop electronic groove mix",
+		Genres:     []string{"hip-hop", "hip hop", "rap", "electronic", "electronica", "dance", "house", "techno", "edm", "r&b", "funk"},
 		Keywords: []string{
 			"daft punk", "kanye west", "outkast", "prodigy", "snoop dogg",
 			"the notorious b.i.g.", "lupe fiasco", "head automatica",
@@ -96,10 +108,10 @@ var DefaultPresets = []Preset{
 		FullName:   "Jazz, Blues & Crooners",
 		Group:      "genre",
 		YTQuery:    "classic crooners jazz blues lounge mix",
+		Genres:     []string{"jazz", "blues", "swing", "lounge", "soul", "easy listening", "vocal", "big band", "bossa nova"},
 		Keywords: []string{
 			"frank sinatra", "dean martin", "michael buble", "b.b. king",
 			"chuck berry", "the derek trucks band", "santana", "jazz", "blues",
-			"countdown singers",
 		},
 	},
 	{
@@ -109,6 +121,8 @@ var DefaultPresets = []Preset{
 		FullName:   "60s Classics",
 		Group:      "decade",
 		YTQuery:    "60s classic rock oldies hits",
+		YearMin:    1960,
+		YearMax:    1969,
 		Keywords: []string{
 			"beatles", "jimi hendrix", "the rolling stones", "chuck berry",
 			"frank sinatra", "dean martin", "b.b. king", "60s", "60's",
@@ -121,6 +135,8 @@ var DefaultPresets = []Preset{
 		FullName:   "70s Classic Rock",
 		Group:      "decade",
 		YTQuery:    "70s classic rock greatest hits",
+		YearMin:    1970,
+		YearMax:    1979,
 		Keywords: []string{
 			"led zeppelin", "ac/dc", "ac_dc", "aerosmith", "boston", "queen",
 			"pink floyd", "santana", "the rolling stones", "eagles",
@@ -134,6 +150,8 @@ var DefaultPresets = []Preset{
 		FullName:   "80s Hits & Rock",
 		Group:      "decade",
 		YTQuery:    "80s rock pop greatest hits",
+		YearMin:    1980,
+		YearMax:    1989,
 		Keywords: []string{
 			"van halen", "michael jackson", "prince", "the police", "u2",
 			"huey lewis", "genesis", "metallica", "weird al", "steve vai",
@@ -147,6 +165,8 @@ var DefaultPresets = []Preset{
 		FullName:   "90s Alt & Rock",
 		Group:      "decade",
 		YTQuery:    "90s alternative rock greatest hits",
+		YearMin:    1990,
+		YearMax:    1999,
 		Keywords: []string{
 			"90's music", "90s", "foo fighters", "green day", "hootie & the blowfish",
 			"counting crows", "third eye blind", "weezer", "sublime",
@@ -162,6 +182,8 @@ var DefaultPresets = []Preset{
 		FullName:   "00s Emo & Pop-Punk",
 		Group:      "decade",
 		YTQuery:    "2000s pop punk emo alternative rock hits",
+		YearMin:    2000,
+		YearMax:    2009,
 		Keywords: []string{
 			"blink-182", "fall out boy", "jimmy eat world", "dashboard confessional",
 			"paramore", "taking back sunday", "the killers", "all time low",
@@ -186,34 +208,129 @@ func FindPreset(key string) (Preset, bool) {
 	return Preset{}, false
 }
 
-// MatchPresetSongs filters songs matching any static keyword in preset (case-insensitive)
-// across Artist, Album, and Path, shuffles them, and caps the result to limit tracks.
+func presetMatchesSong(norm library.Song, preset Preset) bool {
+	// Decade presets trust an explicit Year tag (or filename year) when present.
+	if preset.YearMin > 0 && preset.YearMax > 0 && norm.Year > 0 {
+		return norm.Year >= preset.YearMin && norm.Year <= preset.YearMax
+	}
+
+	// Genre presets match embedded Genre tags directly when present.
+	if len(preset.Genres) > 0 && norm.Genre != "" {
+		genreLower := strings.ToLower(norm.Genre)
+		for _, g := range preset.Genres {
+			if strings.Contains(genreLower, g) {
+				return true
+			}
+		}
+	}
+
+	// Fallback/boost: match curated artist/album/path keywords.
+	haystack := strings.ToLower(norm.Artist + " " + norm.Album + " " + norm.Path)
+	for _, kw := range preset.Keywords {
+		if strings.Contains(haystack, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchPresetSongs filters songs matching preset (via Year/Genre tags and static keywords),
+// normalizes NAS metadata, and deals tracks round-robin by artist with a per-artist cap and
+// back-to-back artist separation so large discographies cannot dominate a station.
 func MatchPresetSongs(songs []library.Song, preset Preset, rng *rand.Rand, limit int) []library.Song {
-	if len(songs) == 0 || len(preset.Keywords) == 0 {
+	if len(songs) == 0 || (len(preset.Keywords) == 0 && len(preset.Genres) == 0 && preset.YearMin == 0) {
 		return nil
 	}
-	var matched []library.Song
+
+	buckets := make(map[string][]library.Song)
 	for _, s := range songs {
-		haystack := strings.ToLower(s.Artist + " " + s.Album + " " + s.Path)
-		for _, kw := range preset.Keywords {
-			if strings.Contains(haystack, kw) {
-				matched = append(matched, s)
+		norm := library.NormalizeSong(s)
+		if !presetMatchesSong(norm, preset) {
+			continue
+		}
+		artistKey := strings.ToLower(strings.TrimSpace(norm.Artist))
+		if artistKey == "" {
+			artistKey = "unknown artist"
+		}
+		buckets[artistKey] = append(buckets[artistKey], norm)
+	}
+	if len(buckets) == 0 {
+		return nil
+	}
+
+	// Deterministic baseline order before shuffling with rng.
+	artistKeys := make([]string, 0, len(buckets))
+	for k := range buckets {
+		artistKeys = append(artistKeys, k)
+	}
+	sort.Strings(artistKeys)
+
+	for _, k := range artistKeys {
+		tracks := buckets[k]
+		if rng != nil && len(tracks) > 1 {
+			rng.Shuffle(len(tracks), func(i, j int) {
+				tracks[i], tracks[j] = tracks[j], tracks[i]
+			})
+		}
+	}
+
+	// Cap tracks per artist (default 2) when enough unique artists exist to fill the station;
+	// scale up automatically when fewer unique artists matched so the station stays full.
+	maxPerArtist := 0
+	if limit > 0 {
+		maxPerArtist = defaultMaxTracksPerArtist
+		if len(artistKeys)*maxPerArtist < limit {
+			maxPerArtist = (limit + len(artistKeys) - 1) / len(artistKeys)
+		}
+	}
+
+	var result []library.Song
+	lastArtist := ""
+
+	for round := 0; ; round++ {
+		if maxPerArtist > 0 && round >= maxPerArtist {
+			break
+		}
+		if limit > 0 && len(result) >= limit {
+			break
+		}
+
+		// Collect artists that still have a track available for this round.
+		active := make([]string, 0, len(artistKeys))
+		for _, k := range artistKeys {
+			if round < len(buckets[k]) {
+				active = append(active, k)
+			}
+		}
+		if len(active) == 0 {
+			break
+		}
+
+		if rng != nil && len(active) > 1 {
+			rng.Shuffle(len(active), func(i, j int) {
+				active[i], active[j] = active[j], active[i]
+			})
+		}
+
+		// Prevent back-to-back artist repeats across round boundaries.
+		if lastArtist != "" && len(active) > 1 && active[0] == lastArtist {
+			swapIdx := 1
+			if rng != nil && len(active) > 2 {
+				swapIdx = 1 + rng.Intn(len(active)-1)
+			}
+			active[0], active[swapIdx] = active[swapIdx], active[0]
+		}
+
+		for _, k := range active {
+			result = append(result, buckets[k][round])
+			lastArtist = k
+			if limit > 0 && len(result) >= limit {
 				break
 			}
 		}
 	}
-	if len(matched) == 0 {
-		return nil
-	}
-	if rng != nil && len(matched) > 1 {
-		rng.Shuffle(len(matched), func(i, j int) {
-			matched[i], matched[j] = matched[j], matched[i]
-		})
-	}
-	if limit > 0 && len(matched) > limit {
-		matched = matched[:limit]
-	}
-	return matched
+
+	return result
 }
 
 // renderPresetStrip renders the 0-9 hardware preset command strip.
