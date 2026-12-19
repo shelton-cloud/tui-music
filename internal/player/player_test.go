@@ -237,3 +237,64 @@ verified:
 			sawLoadfile, sawPause, sawSeek, sawStop)
 	}
 }
+
+func TestLabeledAstatsMetadataAndSilenceHandling(t *testing.T) {
+	srv := newFakeMPVServer(t)
+	defer srv.close()
+
+	client, err := Connect(srv.sockPath)
+	if err != nil {
+		srvConn, cliConn := net.Pipe()
+		go srv.serveConn(srvConn)
+		client = newClient(cliConn, srv.sockPath, "", nil)
+		if regErr := client.registerObservers(); regErr != nil {
+			t.Fatalf("registerObservers failed: %v", regErr)
+		}
+	}
+	defer client.Close()
+
+	// Send labeled af-metadata/astats update matching mpv v0.42+ output
+	srv.sendEvent(map[string]any{
+		"event": "property-change",
+		"name":  "af-metadata/astats",
+		"data": map[string]any{
+			"lavfi.astats.Overall.Peak_level": "-3.0",
+			"lavfi.astats.Overall.RMS_level":  "-10.0",
+		},
+	})
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case st := <-client.Updates():
+			if st.HasAudioLevel && st.PeakLevel > 0.6 && st.RMSLevel > 0.25 {
+				goto checkSilence
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for labeled af-metadata/astats; peak=%v rms=%v", client.PeakLevel(), client.RMSLevel())
+		}
+	}
+
+checkSilence:
+	// Verify "-inf" (true silence) resets PeakLevel & RMSLevel cleanly to 0 while keeping HasAudioLevel true
+	srv.sendEvent(map[string]any{
+		"event": "property-change",
+		"name":  "af-metadata/astats",
+		"data": map[string]any{
+			"lavfi.astats.Overall.Peak_level": "-inf",
+			"lavfi.astats.Overall.RMS_level":  "-inf",
+		},
+	})
+
+	deadline = time.After(2 * time.Second)
+	for {
+		select {
+		case st := <-client.Updates():
+			if st.HasAudioLevel && st.PeakLevel == 0 && st.RMSLevel == 0 {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for -inf silence reset; peak=%v rms=%v", client.PeakLevel(), client.RMSLevel())
+		}
+	}
+}

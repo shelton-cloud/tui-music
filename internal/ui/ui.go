@@ -133,14 +133,19 @@ type Model struct {
 	trackArtist     string
 	trackAlbum      string
 	timePos         float64
-	duration        float64
-	volume          float64
-	peakLevel       float64
+	duration      float64
+	volume        float64
+	peakLevel     float64
+	rmsLevel      float64
+	hasAudioLevel bool
 
-	reelIndex   int
-	tickCounter int
-	wavePhase   float64
-	waveHistory []float64
+	reelIndex    int
+	tickCounter  int
+	wavePhase    float64
+	waveHistory  []float64
+	waveFloor    float64
+	waveCeiling  float64
+	waveSmoothed float64
 
 	// Search modal state
 	searchOpen    bool
@@ -325,7 +330,7 @@ func (m *Model) Init() tea.Cmd {
 }
 
 func tickCmd() tea.Cmd {
-	return tea.Tick(80*time.Millisecond, func(t time.Time) tea.Msg {
+	return tea.Tick(60*time.Millisecond, func(t time.Time) tea.Msg {
 		return tickMsg(t)
 	})
 }
@@ -880,6 +885,8 @@ func (m *Model) playTrackWithSkips(index int, skips int, hasLocal int) {
 	m.trackArtist = track.Artist
 	m.trackAlbum = track.Album
 	m.timePos = 0
+	m.waveCeiling = 0
+	m.waveFloor = 0
 
 	if track.IsLocal {
 		m.breadcrumb = fmt.Sprintf("NAS > %s", filepath.Base(track.Source))
@@ -967,6 +974,10 @@ func (m *Model) applyPlayerState(st player.State) tea.Cmd {
 	}
 	m.isPlaying = !st.Paused
 	m.peakLevel = st.PeakLevel
+	m.rmsLevel = st.RMSLevel
+	if st.HasAudioLevel {
+		m.hasAudioLevel = true
+	}
 
 	cur, hasCur := m.queue.Current()
 	isYTStream := hasCur && !cur.IsLocal
@@ -996,11 +1007,27 @@ func (m *Model) applyPlayerState(st player.State) tea.Cmd {
 	return nil
 }
 
-func (m *Model) stepWaveVisualizer() {
-	targetLen := 50
-	if m.width > 25 {
-		targetLen = 50
+func linearToVU(lin float64) float64 {
+	if lin <= 1e-4 {
+		return 0
 	}
+	db := 20.0 * math.Log10(lin)
+	// Map studio dBFS window [-48 dB .. 0 dB] onto [0.0 .. 1.0].
+	vu := (db + 48.0) / 48.0
+	return math.Max(0, math.Min(1, vu))
+}
+
+func computeAudioVU(peak, rms float64) float64 {
+	peakVU := linearToVU(peak)
+	rmsVU := linearToVU(rms)
+	if rms <= 0 && peak > 0 {
+		rmsVU = peakVU * 0.8
+	}
+	return 0.55*rmsVU + 0.45*peakVU
+}
+
+func (m *Model) stepWaveVisualizer() {
+	targetLen := 44
 	if len(m.waveHistory) < targetLen {
 		pad := make([]float64, targetLen-len(m.waveHistory))
 		m.waveHistory = append(pad, m.waveHistory...)
@@ -1010,26 +1037,83 @@ func (m *Model) stepWaveVisualizer() {
 
 	var newVal float64
 	if m.isPlaying {
-		rawPeak := m.peakLevel
-		if rawPeak > 0 {
-			// Match app.py line 138: min(1.0, (raw_peak ** 0.3) * 1.8)
-			newVal = math.Min(1.0, math.Pow(rawPeak, 0.3)*1.8)
-			newVal = math.Max(0.05, newVal+(m.rng.Float64()*0.04-0.02))
+		if m.hasAudioLevel {
+			rawVU := computeAudioVU(m.peakLevel, m.rmsLevel)
+			if rawVU < 0.04 {
+				// Real silence / quiet gap: decay cleanly to flat baseline.
+				m.waveSmoothed *= 0.55
+				newVal = m.waveSmoothed
+			} else {
+				// Adaptive rolling dynamic range so both quiet acoustic tracks and
+				// loud mastered rock/metal pump expressively across the full height.
+				if m.waveCeiling == 0 {
+					m.waveCeiling = rawVU
+					m.waveFloor = math.Max(0, rawVU-0.25)
+				}
+				if rawVU > m.waveCeiling {
+					m.waveCeiling = m.waveCeiling*0.65 + rawVU*0.35
+				} else {
+					m.waveCeiling = m.waveCeiling*0.985 + rawVU*0.015
+				}
+				if rawVU < m.waveFloor {
+					m.waveFloor = m.waveFloor*0.75 + rawVU*0.25
+				} else {
+					m.waveFloor = m.waveFloor*0.985 + math.Max(0, rawVU-0.22)*0.015
+				}
+
+				span := math.Max(0.18, m.waveCeiling-m.waveFloor)
+				stretched := math.Max(0, math.Min(1, (rawVU-m.waveFloor)/span))
+				// Blend absolute loudness with contrast-stretched transients.
+				target := math.Max(0.05, math.Min(0.98, 0.35*rawVU+0.65*stretched))
+
+				// Fast VU attack on beats, smooth release on decay.
+				if target > m.waveSmoothed {
+					m.waveSmoothed = m.waveSmoothed*0.25 + target*0.75
+				} else {
+					m.waveSmoothed = m.waveSmoothed*0.55 + target*0.45
+				}
+				newVal = m.waveSmoothed
+			}
+		} else if m.peakLevel > 0 {
+			rawVU := computeAudioVU(m.peakLevel, m.rmsLevel)
+			newVal = math.Max(0.05, math.Min(0.98, rawVU))
 		} else {
-			// Determinate multi-harmonic wave when mpv IPC does not emit af-metadata
+			// Fallback harmonic wave only when backend emits no audio telemetry at all.
 			m.wavePhase += 0.35
 			wave := 0.50 + 0.30*math.Sin(m.wavePhase) + 0.15*math.Cos(m.wavePhase*2.3)
 			newVal = math.Max(0.08, math.Min(0.95, wave))
 		}
 	} else {
-		// Match app.py lines 141-142: gentle idle sine wave when paused
-		m.wavePhase += 0.1
-		newVal = 0.05 + 0.05*math.Sin(m.wavePhase)
+		// Smoothly settle to a flat idle line when paused.
+		m.waveSmoothed *= 0.60
+		newVal = math.Max(0.02, m.waveSmoothed)
 	}
 
 	if len(m.waveHistory) > 0 {
 		m.waveHistory = append(m.waveHistory[1:], newVal)
 	}
+}
+
+func (m *Model) renderWaveVisualizer(width, height int) string {
+	raw := RenderBrailleWave(m.waveHistory, width, height)
+	if raw == "" {
+		return ""
+	}
+	rows := strings.Split(raw, "\n")
+	if len(rows) <= 1 {
+		return m.styles.wave.Render(raw)
+	}
+	// Two-tone LED VU gradient: top peak row glows in theme Amber, lower body in Phosphor.
+	peakRowStyle := lipgloss.NewStyle().Bold(true).Foreground(m.theme.Amber)
+	styled := make([]string, len(rows))
+	for i, row := range rows {
+		if i == 0 {
+			styled[i] = peakRowStyle.Render(row)
+		} else {
+			styled[i] = m.styles.wave.Render(row)
+		}
+	}
+	return strings.Join(styled, "\n")
 }
 
 // RenderBrailleWave renders the Braille dot-matrix wave visualiser matching WaveVisualizer in app.py.
@@ -1438,7 +1522,7 @@ func (m *Model) renderNowPlaying(totalWidth, totalHeight int) string {
 	cassetteBlock := strings.Join(cassetteLines, "\n")
 	leftColumn := cassetteBlock
 	if totalHeight >= 11 {
-		waveBlock := m.styles.wave.Render(RenderBrailleWave(m.waveHistory, 22, 2))
+		waveBlock := m.renderWaveVisualizer(22, 2)
 		leftColumn = lipgloss.JoinVertical(lipgloss.Left, cassetteBlock, waveBlock)
 	}
 

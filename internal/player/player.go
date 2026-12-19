@@ -19,15 +19,17 @@ import (
 
 // State represents a snapshot of the player's current playback state.
 type State struct {
-	TimePos   float64
-	Duration  float64
-	Volume    float64
-	Paused    bool
-	Title     string
-	Artist    string
-	Path      string
-	PeakLevel float64
-	EOF       bool
+	TimePos       float64
+	Duration      float64
+	Volume        float64
+	Paused        bool
+	Title         string
+	Artist        string
+	Path          string
+	PeakLevel     float64
+	RMSLevel      float64
+	HasAudioLevel bool
+	EOF           bool
 }
 
 // CheckBinary verifies that the mpv executable is available in PATH.
@@ -56,9 +58,11 @@ type Client struct {
 	duration  float64
 	volume    float64
 	paused    bool
-	path      string
-	metadata  map[string]string
-	peakLevel float64
+	path          string
+	metadata      map[string]string
+	peakLevel     float64
+	rmsLevel      float64
+	hasAudioLevel bool
 
 	updates chan State
 	closed  chan struct{}
@@ -86,7 +90,7 @@ func Start() (*Client, error) {
 		"--no-terminal",
 		"--ytdl=yes",
 		"--cache=yes",
-		"--af=lavfi=[astats=metadata=1:reset=1]",
+		"--af=@astats:lavfi=[astats=metadata=1:reset=1:length=0.04:measure_perchannel=none:measure_overall=RMS_level+Peak_level]",
 		"--input-ipc-server="+sockPath,
 	)
 	if err := cmd.Start(); err != nil {
@@ -154,6 +158,7 @@ func (c *Client) registerObservers() error {
 		"pause",
 		"metadata",
 		"path",
+		"af-metadata/astats",
 		"af-metadata",
 		"volume",
 	}
@@ -192,6 +197,8 @@ func (c *Client) Play(source string) error {
 	c.path = source
 	c.paused = false
 	c.timePos = 0
+	c.peakLevel = 0
+	c.rmsLevel = 0
 	c.mu.Unlock()
 
 	if err := c.sendCommand([]any{"loadfile", source, "replace"}); err != nil {
@@ -215,6 +222,8 @@ func (c *Client) Stop() error {
 	c.mu.Lock()
 	c.timePos = 0
 	c.path = ""
+	c.peakLevel = 0
+	c.rmsLevel = 0
 	c.mu.Unlock()
 	return c.sendCommand([]any{"stop"})
 }
@@ -331,19 +340,28 @@ func (c *Client) PeakLevel() float64 {
 	return c.peakLevel
 }
 
+// RMSLevel returns the current cached audio RMS level in [0.0, 1.0].
+func (c *Client) RMSLevel() float64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.rmsLevel
+}
+
 // Snapshot returns a copy of the current State.
 func (c *Client) Snapshot() State {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return State{
-		TimePos:   c.timePos,
-		Duration:  c.duration,
-		Volume:    c.volume,
-		Paused:    c.paused,
-		Title:     c.titleLocked(),
-		Artist:    c.artistLocked(),
-		Path:      c.path,
-		PeakLevel: c.peakLevel,
+		TimePos:       c.timePos,
+		Duration:      c.duration,
+		Volume:        c.volume,
+		Paused:        c.paused,
+		Title:         c.titleLocked(),
+		Artist:        c.artistLocked(),
+		Path:          c.path,
+		PeakLevel:     c.peakLevel,
+		RMSLevel:      c.rmsLevel,
+		HasAudioLevel: c.hasAudioLevel,
 	}
 }
 
@@ -424,11 +442,13 @@ func (c *Client) handlePropertyChange(name string, raw json.RawMessage) {
 			c.metadata = newMeta
 			changed = true
 		}
-	case "af-metadata":
+	case "af-metadata", "af-metadata/astats":
 		var m map[string]any
 		if json.Unmarshal(raw, &m) == nil {
-			if peak, ok := extractPeakFromAFMetadata(m); ok {
+			if peak, rms, ok := extractAudioLevelsFromAFMetadata(m); ok {
 				c.peakLevel = peak
+				c.rmsLevel = rms
+				c.hasAudioLevel = true
 				changed = true
 			}
 		}
@@ -446,35 +466,83 @@ func (c *Client) handlePropertyChange(name string, raw json.RawMessage) {
 	}
 }
 
-func extractPeakFromAFMetadata(m map[string]any) (float64, bool) {
+func extractAudioLevelsFromAFMetadata(m map[string]any) (peak, rms float64, ok bool) {
 	target := m
-	if astats, ok := m["astats"].(map[string]any); ok {
+	if astats, exists := m["astats"].(map[string]any); exists {
 		target = astats
 	}
+
 	peakKeys := []string{
 		"lavfi.astats.Overall.Peak_level",
 		"Overall.Peak_level",
+		"lavfi.astats.1.Peak_level",
 		"lavfi.astats.1.Overall.Peak_level",
 		"1.Overall.Peak_level",
 	}
+	rmsKeys := []string{
+		"lavfi.astats.Overall.RMS_level",
+		"Overall.RMS_level",
+		"lavfi.astats.1.RMS_level",
+		"lavfi.astats.1.Overall.RMS_level",
+		"1.Overall.RMS_level",
+	}
+
+	var gotPeak, gotRMS bool
 	for _, key := range peakKeys {
 		if rawVal, exists := target[key]; exists {
-			if level, ok := parsePeakValue(rawVal); ok {
-				return level, true
+			if level, valid := parsePeakValue(rawVal); valid {
+				peak = level
+				gotPeak = true
+				break
 			}
 		}
 	}
-	return 0, false
+	for _, key := range rmsKeys {
+		if rawVal, exists := target[key]; exists {
+			if level, valid := parsePeakValue(rawVal); valid {
+				rms = level
+				gotRMS = true
+				break
+			}
+		}
+	}
+
+	if !gotPeak && !gotRMS {
+		return 0, 0, false
+	}
+	if !gotPeak {
+		peak = rms
+	}
+	if !gotRMS {
+		rms = peak * 0.7
+	}
+	return peak, rms, true
 }
 
 func parsePeakValue(rawVal any) (float64, bool) {
 	var val float64
 	switch v := rawVal.(type) {
 	case float64:
+		if math.IsInf(v, -1) {
+			return 0, true
+		}
+		if math.IsNaN(v) || math.IsInf(v, 1) {
+			return 0, false
+		}
 		val = v
 	case string:
-		parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+		trimmed := strings.TrimSpace(strings.ToLower(v))
+		if trimmed == "-inf" || trimmed == "-infinity" {
+			return 0, true
+		}
+		parsed, err := strconv.ParseFloat(trimmed, 64)
+		if err != nil {
+			return 0, false
+		}
+		if math.IsInf(parsed, -1) {
+			return 0, true
+		}
+		if math.IsNaN(parsed) || math.IsInf(parsed, 1) {
 			return 0, false
 		}
 		val = parsed

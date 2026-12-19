@@ -689,3 +689,42 @@ func TestThemePickerLivePreviewCancelAndPersistence(t *testing.T) {
 		}
 	}
 }
+
+func TestAudioReactiveWaveLoudPeaksVsSilence(t *testing.T) {
+	mp := newMockPlayer()
+	songs := []library.Song{
+		{Path: "/music/Artist/Album/Track.mp3", Title: "Track", Artist: "Artist", Album: "Album"},
+	}
+	m := NewModel(mp, songs, nil)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+
+	// Feed live loud beat telemetry (HasAudioLevel = true)
+	m.Update(playerStateMsg(player.State{
+		Paused:        false,
+		PeakLevel:     0.90,
+		RMSLevel:      0.55,
+		HasAudioLevel: true,
+	}))
+	for i := 0; i < 6; i++ {
+		m.Update(tickMsg(time.Now()))
+	}
+	loudVal := m.waveHistory[len(m.waveHistory)-1]
+	if loudVal < 0.65 {
+		t.Fatalf("expected loud audio telemetry to drive wave high (>0.65), got %v", loudVal)
+	}
+
+	// Feed live silence telemetry (Peak=0, RMS=0, HasAudioLevel=true) -> must drop flat, not fake sine wave
+	m.Update(playerStateMsg(player.State{
+		Paused:        false,
+		PeakLevel:     0,
+		RMSLevel:      0,
+		HasAudioLevel: true,
+	}))
+	for i := 0; i < 12; i++ {
+		m.Update(tickMsg(time.Now()))
+	}
+	silentVal := m.waveHistory[len(m.waveHistory)-1]
+	if silentVal > 0.05 {
+		t.Fatalf("expected live silence to settle wave flat (<0.05), got %v", silentVal)
+	}
+}
