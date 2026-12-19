@@ -46,9 +46,8 @@ Keybindings:
   - / +            Volume Down / Up (5%)
   , / .            Seek Backward / Forward (5s)
   0-9              Genre (1-5) & Decade (6-0) Preset Stations
-  m                Switch Left Pane: YT Mixtape / NAS Library Tree
-  TAB              Switch focus between Left Pane and Upcoming Queue
-  ENTER            Expand/collapse folder or play selected track
+  m                Open Library & Mixtape Drawer (NAS Tree / Mixtape tabs)
+  ENTER            Play selected queue track (or expand/play inside Library drawer)
   q                Quit
 `)
 }
