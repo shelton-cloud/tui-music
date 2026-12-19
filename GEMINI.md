@@ -51,6 +51,7 @@
 - **`R`:** Toggle YouTube Music Auto-Radio (`[RADIO:ON/OFF]`).
 - **`F`:** Toggle track in persistent Favorites Mixtape (`★`).
 - **`L`:** Toggle real-time Synced Lyrics in the Now Playing panel.
+- **`T`:** Open interactive Theme Picker modal (`mocha`, `vfd`, `synthwave`, `amber`, `gruvbox`, `tokyo`, `dracula`, `latte` — live preview + persisted to `~/.config/tuimusic/config.json`, or pass `--theme <id>`).
 - **`D` / `X`:** Remove highlighted track from the queue.
 - **`-` / `+`:** Adjust volume ($\pm 5\%$).
 - **`,` / `.`:** Seek backward / forward ($\pm 5\text{s}$).
@@ -62,4 +63,4 @@
 ## Conventions
 - **YouTube Music Primary / NAS Secondary:** When the NAS mount is unavailable at startup, `tuimusic` starts cleanly in YouTube Music & Mixtape mode without queueing unplayable local paths.
 - **Metadata Priority:** YouTube streams preserve clean YT Music `Title`, `Artist`, and `Album` metadata over raw `mpv` stream filenames. Local files use embedded tags first, falling back to directory/filename structure.
-- **Visuals:** Catppuccin Mocha color theme, double-line box drawing, and animated reels (`◐`, `◓`, `◑`, `◒`) define the "Cassette" aesthetic.
+- **Visuals:** 8 selectable themes in `internal/ui/themes.go` (Catppuccin Mocha default, Hi-Fi VFD, Synthwave Outrun, Amber Phosphor CRT, Gruvbox Console, Tokyo Night, Dracula, Catppuccin Latte), double-line box drawing, and animated reels (`◐`, `◓`, `◑`, `◒`) define the "Cassette" aesthetic.

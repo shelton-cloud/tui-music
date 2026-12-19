@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -75,72 +76,6 @@ var (
 		"        ╚════╝        ",
 	}
 	reelFrames = []string{"◐", "◓", "◑", "◒"}
-)
-
-// Catppuccin Mocha palette (https://catppuccin.com/palette)
-var (
-	colorBg       = lipgloss.Color("#1e1e2e") // Base
-	colorDarkBg   = lipgloss.Color("#181825") // Mantle
-	colorHeaderBg = lipgloss.Color("#313244") // Surface0
-	colorPhosphor = lipgloss.Color("#a6e3a1") // Green
-	colorAmber    = lipgloss.Color("#fab387") // Peach
-	colorPink     = lipgloss.Color("#f5c2e7") // Pink
-	colorCyan     = lipgloss.Color("#89dceb") // Sky
-	colorPurple   = lipgloss.Color("#cba6f7") // Mauve
-	colorMuted    = lipgloss.Color("#6c7086") // Overlay0
-	colorAlertRed = lipgloss.Color("#f38ba8") // Red
-
-	breadcrumbStyle = lipgloss.NewStyle().
-			Background(colorHeaderBg).
-			Foreground(colorCyan).
-			Italic(true).
-			Padding(0, 1)
-
-	paneHeaderActiveStyle = lipgloss.NewStyle().
-				Bold(true).
-				Foreground(colorAmber).
-				Background(colorHeaderBg).
-				Padding(0, 1)
-
-	paneHeaderInactiveStyle = lipgloss.NewStyle().
-				Bold(true).
-				Foreground(colorPink).
-				Background(colorHeaderBg).
-				Padding(0, 1)
-
-	statusBarStyle = lipgloss.NewStyle().
-			Bold(true).
-			Background(colorPurple).
-			Foreground(colorBg).
-			Padding(0, 1)
-
-	cassetteStyle = lipgloss.NewStyle().
-			Foreground(colorPink)
-
-	reelStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(colorAmber)
-
-	waveStyle = lipgloss.NewStyle().
-			Foreground(colorPhosphor)
-
-	titleStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(colorCyan)
-
-	artistStyle = lipgloss.NewStyle().
-			Foreground(colorPurple)
-
-	albumStyle = lipgloss.NewStyle().
-			Foreground(colorAmber)
-
-	currentTrackStyle = lipgloss.NewStyle().
-				Bold(true).
-				Foreground(colorPhosphor)
-
-	cursorRowStyle = lipgloss.NewStyle().
-			Background(colorHeaderBg).
-			Foreground(colorCyan)
 )
 
 type tickMsg time.Time
@@ -218,6 +153,15 @@ type Model struct {
 	activePreset  string
 	presetLoading string
 
+	// Theme & interactive picker modal state
+	theme           Theme
+	themeIndex      int
+	styles          themeStyles
+	configPath      string
+	themeOpen       bool
+	themeCursor     int
+	themeBeforeOpen int
+
 	rng *rand.Rand
 }
 
@@ -245,6 +189,19 @@ func NewModelWithNAS(p PlayerBackend, songs []library.Song, searchFn SearchFunc,
 
 	favPath := library.DefaultFavoritesPath()
 	favs, _ := library.LoadFavorites(favPath)
+
+	cfgPath := DefaultConfigPath()
+	initialTheme := BuiltInThemes[0]
+	initialThemeIdx := 0
+	if envTheme := strings.TrimSpace(os.Getenv("TUI_MUSIC_THEME")); envTheme != "" {
+		if th, idx, ok := FindTheme(envTheme); ok {
+			initialTheme, initialThemeIdx = th, idx
+		}
+	} else if savedTheme := LoadSavedTheme(cfgPath); savedTheme != "" {
+		if th, idx, ok := FindTheme(savedTheme); ok {
+			initialTheme, initialThemeIdx = th, idx
+		}
+	}
 
 	leftMode := modeNASTree
 	if !nasMounted || len(songs) == 0 {
@@ -281,6 +238,10 @@ func NewModelWithNAS(p PlayerBackend, songs []library.Song, searchFn SearchFunc,
 		volume:        vol,
 		waveHistory:   make([]float64, 100),
 		searchInput:   ti,
+		theme:         initialTheme,
+		themeIndex:    initialThemeIdx,
+		styles:        buildThemeStyles(initialTheme),
+		configPath:    cfgPath,
 		rng:           rng,
 	}
 
@@ -504,6 +465,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 
 	case tea.KeyPressMsg:
+		if m.themeOpen {
+			return m.updateThemeModal(msg)
+		}
 		if m.searchOpen {
 			return m.updateSearchModal(msg)
 		}
@@ -704,6 +668,10 @@ func (m *Model) updateMainView(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.leftMode = modeMixtape
 		}
 		m.focus = focusTree
+		return m, nil
+
+	case "t":
+		m.openThemeModal()
 		return m, nil
 
 	case "/":
@@ -1153,9 +1121,15 @@ func (m *Model) View() tea.View {
 			Height(m.height).
 			Align(lipgloss.Center, lipgloss.Center).
 			Bold(true).
-			Foreground(colorAlertRed).
-			Background(colorBg)
+			Foreground(m.theme.AlertRed).
+			Background(m.theme.Bg)
 		view := tea.NewView(gateStyle.Render("Terminal too small! Please resize your pane.\n(Min 60x15 required)"))
+		view.AltScreen = true
+		return view
+	}
+
+	if m.themeOpen {
+		view := tea.NewView(m.renderThemeModal())
 		view.AltScreen = true
 		return view
 	}
@@ -1166,7 +1140,7 @@ func (m *Model) View() tea.View {
 		return view
 	}
 
-	breadcrumb := breadcrumbStyle.
+	breadcrumb := m.styles.breadcrumb.
 		Width(m.width).
 		MaxHeight(1).
 		Render(truncateStr(m.breadcrumb, m.width-2))
@@ -1219,16 +1193,18 @@ func (m *Model) renderControlBar(totalWidth int) string {
 		{key: "R", label: "Radio", active: m.autoRadio},
 		{key: "F", label: "Fav"},
 		{key: "L", label: "Lyrics", active: m.showLyrics},
+		{key: "T", label: "Theme"},
 		{key: "S", label: "Shuffle"},
 		{key: "-/+", label: "Vol"},
 		{key: "M", label: "Source"},
 	}
 
-	keyBase := lipgloss.NewStyle().Bold(true).Foreground(colorDarkBg).Background(colorPurple)
-	keyActive := lipgloss.NewStyle().Bold(true).Foreground(colorDarkBg).Background(colorPhosphor)
-	keyAccent := lipgloss.NewStyle().Bold(true).Foreground(colorDarkBg).Background(colorPink)
-	labelStyle := lipgloss.NewStyle().Bold(true).Foreground(colorCyan).Background(colorHeaderBg)
-	sepStyle := lipgloss.NewStyle().Background(colorHeaderBg)
+	th := m.theme
+	keyBase := lipgloss.NewStyle().Bold(true).Foreground(th.BadgeFg).Background(th.Purple)
+	keyActive := lipgloss.NewStyle().Bold(true).Foreground(th.BadgeFg).Background(th.Phosphor)
+	keyAccent := lipgloss.NewStyle().Bold(true).Foreground(th.BadgeFg).Background(th.Pink)
+	labelStyle := lipgloss.NewStyle().Bold(true).Foreground(th.Cyan).Background(th.HeaderBg)
+	sepStyle := lipgloss.NewStyle().Background(th.HeaderBg)
 
 	renderBtn := func(b controlBtn) (string, int) {
 		ks := keyBase
@@ -1275,16 +1251,17 @@ func (m *Model) renderTopPanes(totalWidth, totalHeight int) string {
 		innerHeight = 2
 	}
 
-	treeBorderColor := colorMuted
-	queueBorderColor := colorPurple
-	treeHdrStyle := paneHeaderInactiveStyle
-	queueHdrStyle := paneHeaderInactiveStyle
+	th := m.theme
+	treeBorderColor := th.Muted
+	queueBorderColor := th.Purple
+	treeHdrStyle := m.styles.paneHeaderInactive
+	queueHdrStyle := m.styles.paneHeaderInactive
 	if m.focus == focusTree {
-		treeBorderColor = colorPhosphor
-		treeHdrStyle = paneHeaderActiveStyle
+		treeBorderColor = th.Phosphor
+		treeHdrStyle = m.styles.paneHeaderActive
 	} else {
-		queueBorderColor = colorPhosphor
-		queueHdrStyle = paneHeaderActiveStyle
+		queueBorderColor = th.Phosphor
+		queueHdrStyle = m.styles.paneHeaderActive
 	}
 
 	// Lip Gloss v2 uses border-box sizing: Width and Height include the 2 border cells.
@@ -1333,10 +1310,10 @@ func (m *Model) renderMixtapeList(width, listHeight int, hdrStyle lipgloss.Style
 	if len(m.favorites) == 0 {
 		hint := []string{
 			header,
-			lipgloss.NewStyle().Foreground(colorCyan).Render(truncateStr(" 󰍉 Press [/] to search YouTube Music", width)),
-			lipgloss.NewStyle().Foreground(colorMuted).Render(truncateStr(" ★ Press [F] on any track to dub it to your Mixtape", width)),
-			lipgloss.NewStyle().Foreground(colorMuted).Render(truncateStr(" 󰒝 Press [0-9] to launch a Genre or Decade preset", width)),
-			lipgloss.NewStyle().Foreground(colorMuted).Render(truncateStr(" 󰙅 Press [M] to switch to NAS Library Tree", width)),
+			lipgloss.NewStyle().Foreground(m.theme.Cyan).Render(truncateStr(" 󰍉 Press [/] to search YouTube Music", width)),
+			lipgloss.NewStyle().Foreground(m.theme.Muted).Render(truncateStr(" ★ Press [F] on any track to dub it to your Mixtape", width)),
+			lipgloss.NewStyle().Foreground(m.theme.Muted).Render(truncateStr(" 󰒝 Press [0-9] to launch a Genre or Decade preset", width)),
+			lipgloss.NewStyle().Foreground(m.theme.Muted).Render(truncateStr(" 󰏘 Press [T] to switch deck color themes", width)),
 		}
 		if len(hint) > listHeight+1 {
 			hint = hint[:listHeight+1]
@@ -1356,7 +1333,7 @@ func (m *Model) renderMixtapeList(width, listHeight int, hdrStyle lipgloss.Style
 		}
 		line := truncateStr(fmt.Sprintf(" ★ %s %s - %s", badge, fav.Title, fav.Artist), width)
 		if i == m.mixtapeCursor && m.focus == focusTree {
-			line = cursorRowStyle.Width(width).MaxHeight(1).Render(line)
+			line = m.styles.cursorRow.Width(width).MaxHeight(1).Render(line)
 		}
 		rows = append(rows, line)
 	}
@@ -1374,7 +1351,7 @@ func (m *Model) renderTreeList(width, listHeight int, hdrStyle lipgloss.Style) s
 	}
 	if len(m.tree.Visible) == 0 {
 		emptyMsg := truncateStr(" (No songs loaded in songs.json — press [/] for YT Music)", width)
-		return header + "\n" + lipgloss.NewStyle().Foreground(colorMuted).Render(emptyMsg)
+		return header + "\n" + lipgloss.NewStyle().Foreground(m.theme.Muted).Render(emptyMsg)
 	}
 
 	start, end := visibleWindow(m.tree.Cursor, len(m.tree.Visible), listHeight)
@@ -1397,7 +1374,7 @@ func (m *Model) renderTreeList(width, listHeight int, hdrStyle lipgloss.Style) s
 		}
 		line := truncateStr(indent+icon+flat.Node.Label, width)
 		if i == m.tree.Cursor && m.focus == focusTree {
-			line = cursorRowStyle.Width(width).MaxHeight(1).Render(line)
+			line = m.styles.cursorRow.Width(width).MaxHeight(1).Render(line)
 		}
 		rows = append(rows, line)
 	}
@@ -1415,7 +1392,7 @@ func (m *Model) renderQueueList(width, listHeight int, hdrStyle lipgloss.Style) 
 	}
 	if len(m.queue.Items) == 0 {
 		emptyMsg := truncateStr(" (Queue is empty — press [/] to search YouTube Music)", width)
-		return header + "\n" + lipgloss.NewStyle().Foreground(colorMuted).Render(emptyMsg)
+		return header + "\n" + lipgloss.NewStyle().Foreground(m.theme.Muted).Render(emptyMsg)
 	}
 
 	start, end := visibleWindow(m.queueIndex, len(m.queue.Items), listHeight)
@@ -1439,9 +1416,9 @@ func (m *Model) renderQueueList(width, listHeight int, hdrStyle lipgloss.Style) 
 		line := truncateStr(fmt.Sprintf("%s%s%s%s - %s", prefix, favStar, srcBadge, item.Title, item.Artist), width)
 		switch {
 		case i == m.queueIndex && m.focus == focusQueue:
-			line = cursorRowStyle.Width(width).MaxHeight(1).Render(line)
+			line = m.styles.cursorRow.Width(width).MaxHeight(1).Render(line)
 		case i == m.queue.CurrentIndex:
-			line = currentTrackStyle.Render(line)
+			line = m.styles.currentTrack.Render(line)
 		}
 		rows = append(rows, line)
 	}
@@ -1449,19 +1426,19 @@ func (m *Model) renderQueueList(width, listHeight int, hdrStyle lipgloss.Style) 
 }
 
 func (m *Model) renderNowPlaying(totalWidth, totalHeight int) string {
-	reel := reelStyle.Render(reelFrames[m.reelIndex])
+	reel := m.styles.reel.Render(reelFrames[m.reelIndex])
 	cassetteLines := make([]string, len(cassetteFrame))
 	for i, line := range cassetteFrame {
 		if i == 3 {
 			cassetteLines[i] = fmt.Sprintf(line, reel, reel)
 		} else {
-			cassetteLines[i] = cassetteStyle.Render(line)
+			cassetteLines[i] = m.styles.cassette.Render(line)
 		}
 	}
 	cassetteBlock := strings.Join(cassetteLines, "\n")
 	leftColumn := cassetteBlock
 	if totalHeight >= 11 {
-		waveBlock := waveStyle.Render(RenderBrailleWave(m.waveHistory, 22, 2))
+		waveBlock := m.styles.wave.Render(RenderBrailleWave(m.waveHistory, 22, 2))
 		leftColumn = lipgloss.JoinVertical(lipgloss.Left, cassetteBlock, waveBlock)
 	}
 
@@ -1484,9 +1461,9 @@ func (m *Model) renderNowPlaying(totalWidth, totalHeight int) string {
 	}
 	volBadge := fmt.Sprintf("VOL:%d%%", int(math.Round(m.volume)))
 
-	titleLine := titleStyle.Render(truncateStr(m.trackTitle+favBadge, infoWidth))
-	artistLine := artistStyle.Render(truncateStr("Artist: "+nonEmpty(m.trackArtist, "Unknown Artist"), infoWidth))
-	albumLine := albumStyle.Render(truncateStr(
+	titleLine := m.styles.title.Render(truncateStr(m.trackTitle+favBadge, infoWidth))
+	artistLine := m.styles.artist.Render(truncateStr("Artist: "+nonEmpty(m.trackArtist, "Unknown Artist"), infoWidth))
+	albumLine := m.styles.album.Render(truncateStr(
 		fmt.Sprintf("Album:  %s  %s %s [%s]", nonEmpty(m.trackAlbum, "Unknown Album"), stateBadge, radioBadge, volBadge),
 		infoWidth,
 	))
@@ -1495,9 +1472,9 @@ func (m *Model) renderNowPlaying(totalWidth, totalHeight int) string {
 	if m.duration > 0 {
 		pct = math.Max(0, math.Min(100, (m.timePos/m.duration)*100))
 	}
-	bar := renderProgressBar(pct, infoWidth-8)
+	bar := m.renderProgressBar(pct, infoWidth-8)
 	timeStr := fmt.Sprintf("%s / %s", FormatTime(m.timePos), FormatTime(m.duration))
-	timeLine := artistStyle.Width(infoWidth).MaxHeight(1).Align(lipgloss.Right).Render(timeStr)
+	timeLine := m.styles.artist.Width(infoWidth).MaxHeight(1).Align(lipgloss.Right).Render(timeStr)
 
 	middleBlock := ""
 	if m.showLyrics {
@@ -1511,7 +1488,7 @@ func (m *Model) renderNowPlaying(totalWidth, totalHeight int) string {
 	// Lip Gloss v2 uses border-box sizing: Width and Height include DoubleBorder.
 	boxStyle := lipgloss.NewStyle().
 		Border(lipgloss.DoubleBorder()).
-		BorderForeground(colorPhosphor).
+		BorderForeground(m.theme.Phosphor).
 		Width(totalWidth).
 		Height(totalHeight).
 		MaxHeight(totalHeight)
@@ -1521,10 +1498,10 @@ func (m *Model) renderNowPlaying(totalWidth, totalHeight int) string {
 
 func (m *Model) renderActiveLyrics(width int) string {
 	if m.lyricsLoading {
-		return lipgloss.NewStyle().Foreground(colorMuted).Italic(true).Render(truncateStr("♪ Fetching synced lyrics...", width))
+		return lipgloss.NewStyle().Foreground(m.theme.Muted).Italic(true).Render(truncateStr("♪ Fetching synced lyrics...", width))
 	}
 	if len(m.lyricsLines) == 0 {
-		return lipgloss.NewStyle().Foreground(colorMuted).Italic(true).Render(truncateStr("♪ (No synced lyrics found for this track)", width))
+		return lipgloss.NewStyle().Foreground(m.theme.Muted).Italic(true).Render(truncateStr("♪ (No synced lyrics found for this track)", width))
 	}
 
 	activeIdx := 0
@@ -1534,10 +1511,10 @@ func (m *Model) renderActiveLyrics(width int) string {
 		}
 	}
 	lineText := "♪ " + m.lyricsLines[activeIdx].Text
-	return lipgloss.NewStyle().Bold(true).Foreground(colorPhosphor).Render(truncateStr(lineText, width))
+	return lipgloss.NewStyle().Bold(true).Foreground(m.theme.Phosphor).Render(truncateStr(lineText, width))
 }
 
-func renderProgressBar(percent float64, barWidth int) string {
+func (m *Model) renderProgressBar(percent float64, barWidth int) string {
 	if barWidth < 10 {
 		barWidth = 10
 	}
@@ -1549,12 +1526,13 @@ func renderProgressBar(percent float64, barWidth int) string {
 		filled = 0
 	}
 	empty := barWidth - filled
-	barStr := lipgloss.NewStyle().Foreground(colorPhosphor).Render(strings.Repeat("█", filled)) +
-		lipgloss.NewStyle().Foreground(colorMuted).Render(strings.Repeat("░", empty))
+	barStr := lipgloss.NewStyle().Foreground(m.theme.Phosphor).Render(strings.Repeat("█", filled)) +
+		lipgloss.NewStyle().Foreground(m.theme.Muted).Render(strings.Repeat("░", empty))
 	return fmt.Sprintf("%s %5.1f%%", barStr, percent)
 }
 
 func (m *Model) renderSearchModal() string {
+	th := m.theme
 	modalWidth := (m.width * 80) / 100
 	if modalWidth < 50 {
 		modalWidth = m.width - 4
@@ -1567,11 +1545,11 @@ func (m *Model) renderSearchModal() string {
 	innerWidth := max(20, modalWidth-4)
 	resultInnerWidth := max(16, innerWidth-2)
 
-	title := lipgloss.NewStyle().Bold(true).Foreground(colorPink).Render(
+	title := lipgloss.NewStyle().Bold(true).Foreground(th.Pink).Render(
 		truncateStr("󰍉 SEARCH YOUTUBE MUSIC (PRIMARY STREAMING + AUTO-RADIO)", innerWidth),
 	)
 	inputView := m.searchInput.View()
-	statusView := lipgloss.NewStyle().Foreground(colorAmber).Render(truncateStr(m.searchStatus, innerWidth))
+	statusView := lipgloss.NewStyle().Foreground(th.Amber).Render(truncateStr(m.searchStatus, innerWidth))
 
 	var resultLines []string
 	maxResults := modalHeight - 10
@@ -1587,31 +1565,31 @@ func (m *Model) renderSearchModal() string {
 		}
 		line := truncateStr(fmt.Sprintf("[%s] %s - %s%s", r.Duration, r.Title, r.Artist, albumSuffix), resultInnerWidth-2)
 		if i == m.searchCursor {
-			line = cursorRowStyle.Width(resultInnerWidth).MaxHeight(1).Render("▶ " + line)
+			line = m.styles.cursorRow.Width(resultInnerWidth).MaxHeight(1).Render("▶ " + line)
 		} else {
 			line = "  " + line
 		}
 		resultLines = append(resultLines, line)
 	}
 	if len(resultLines) == 0 {
-		resultLines = append(resultLines, lipgloss.NewStyle().Foreground(colorMuted).Render("  No results yet."))
+		resultLines = append(resultLines, lipgloss.NewStyle().Foreground(th.Muted).Render("  No results yet."))
 	}
 	resultsBox := lipgloss.NewStyle().
 		Border(lipgloss.NormalBorder()).
-		BorderForeground(colorCyan).
+		BorderForeground(th.Cyan).
 		Width(innerWidth).
 		Height(maxResults + 2).
 		MaxHeight(maxResults + 2).
 		Render(strings.Join(resultLines, "\n"))
 
-	help := lipgloss.NewStyle().Foreground(colorPhosphor).Render(
+	help := lipgloss.NewStyle().Foreground(th.Phosphor).Render(
 		truncateStr("󰐊 [ENTER] Search / Play + Radio | [TAB] Queue Only | 󰒭 [UP/DOWN] Select | 󰈆 [ESC] Close", innerWidth),
 	)
 
 	content := lipgloss.JoinVertical(lipgloss.Left, title, "", inputView, statusView, resultsBox, help)
 	modalBox := lipgloss.NewStyle().
 		Border(lipgloss.ThickBorder()).
-		BorderForeground(colorPink).
+		BorderForeground(th.Pink).
 		Padding(1, 1).
 		Width(modalWidth).
 		Render(content)
