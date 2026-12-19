@@ -330,4 +330,15 @@ func TestNormalizeSongPathAndCompilationMetadata(t *testing.T) {
 	if normComp.Year != 1994 {
 		t.Fatalf("expected extracted year 1994, got %d", normComp.Year)
 	}
+
+	// 3. Genre cleanup: deduplicate repeated tokens, strip ID3v1 prefixes, drop placeholders
+	if got := NormalizeSong(Song{Path: "/m/A/B/C.mp3", Genre: "Alternative Alternative"}).Genre; got != "Alternative" {
+		t.Fatalf("expected deduplicated genre 'Alternative', got %q", got)
+	}
+	if got := NormalizeSong(Song{Path: "/m/A/B/C.mp3", Genre: "(17)Rock"}).Genre; got != "Rock" {
+		t.Fatalf("expected stripped genre 'Rock', got %q", got)
+	}
+	if got := NormalizeSong(Song{Path: "/m/A/B/C.mp3", Genre: "Other"}).Genre; got != "" {
+		t.Fatalf("expected placeholder genre 'Other' to be cleared, got %q", got)
+	}
 }
