@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 
 	tea "charm.land/bubbletea/v2"
@@ -29,6 +30,7 @@ Commands:
 Flags:
   --songs string   Path to songs.json library index (default "songs.json")
   --root string    NAS/music root directory for cross-OS path resolution (default auto-detected or $TUI_MUSIC_ROOT)
+  --theme string   Color theme ID (mocha, vfd, synthwave, amber, gruvbox, tokyo, dracula, latte)
   -h, --help       Show this help message
 
 Keybindings:
@@ -39,10 +41,12 @@ Keybindings:
   r                Toggle YouTube Music Auto-Radio
   f                Save / Remove Track in Favorites Mixtape
   l                Toggle Synced Lyrics (LRCLIB)
+  t                Open Theme Picker (live preview + saved to config)
   d / x            Remove Selected Track from Queue
   - / +            Volume Down / Up (5%)
   , / .            Seek Backward / Forward (5s)
-  1 / 2 / m        Switch Left Pane: [1] YT Mixtape / [2] NAS Library Tree
+  0-9              Genre (1-5) & Decade (6-0) Preset Stations
+  m                Switch Left Pane: YT Mixtape / NAS Library Tree
   TAB              Switch focus between Left Pane and Upcoming Queue
   ENTER            Expand/collapse folder or play selected track
   q                Quit
@@ -104,9 +108,11 @@ func main() {
 
 	var songsPath string
 	var musicRoot string
+	var themeName string
 	var showHelp bool
 	flag.StringVar(&songsPath, "songs", "songs.json", "Path to songs.json library index")
 	flag.StringVar(&musicRoot, "root", "", "Active NAS/music mount directory (default auto-detected or $TUI_MUSIC_ROOT)")
+	flag.StringVar(&themeName, "theme", "", "Color theme ID ("+strings.Join(ui.ThemeIDs(), ", ")+")")
 	flag.BoolVar(&showHelp, "help", false, "Show help")
 	flag.BoolVar(&showHelp, "h", false, "Show help")
 	flag.Usage = printUsage
@@ -115,6 +121,13 @@ func main() {
 	if showHelp {
 		printUsage()
 		return
+	}
+
+	if themeName != "" {
+		if _, _, ok := ui.FindTheme(themeName); !ok {
+			fmt.Fprintf(os.Stderr, "Unknown theme %q. Available themes: %s\n", themeName, strings.Join(ui.ThemeIDs(), ", "))
+			os.Exit(2)
+		}
 	}
 
 	// Verify external binaries at startup with actionable installation instructions
@@ -168,6 +181,9 @@ func main() {
 	}()
 
 	model := ui.NewModelWithNAS(mpvClient, songs, youtube.Search, nasMounted)
+	if themeName != "" {
+		model.SetTheme(themeName)
+	}
 
 	prog := tea.NewProgram(model)
 	if _, err := prog.Run(); err != nil {

@@ -599,3 +599,93 @@ func TestRealSongsJSONDecadeIntegrity(t *testing.T) {
 		}
 	}
 }
+
+func TestThemePickerLivePreviewCancelAndPersistence(t *testing.T) {
+	cfgPath := t.TempDir() + "/config.json"
+	t.Setenv("TUI_MUSIC_CONFIG", cfgPath)
+	t.Setenv("TUI_MUSIC_THEME", "")
+
+	mp := newMockPlayer()
+	songs := []library.Song{
+		{Path: "/music/Van Halen/1984/Jump.mp3", Title: "Jump", Artist: "Van Halen", Album: "1984", Year: 1984},
+	}
+
+	m := NewModel(mp, songs, nil)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+
+	// Default theme should be Catppuccin Mocha ("mocha")
+	if got := m.ActiveTheme().ID; got != "mocha" {
+		t.Fatalf("expected default theme 'mocha', got %q", got)
+	}
+
+	// Press 't' to open Theme Picker modal
+	m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+	if !m.themeOpen {
+		t.Fatal("expected 't' to open Theme Picker modal")
+	}
+
+	modalView := m.View()
+	if !modalView.AltScreen {
+		t.Fatal("expected theme modal to remain on alt screen")
+	}
+	for _, want := range []string{"SELECT DECK THEME", "Catppuccin Mocha", "Hi-Fi VFD", "Synthwave Outrun", "██"} {
+		if !strings.Contains(modalView.Content, want) {
+			t.Fatalf("expected theme modal view to contain %q", want)
+		}
+	}
+
+	// Arrow down previews the next theme live ("vfd"), then ESC reverts to "mocha"
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if got := m.ActiveTheme().ID; got != "vfd" {
+		t.Fatalf("expected live preview of 'vfd' on down arrow, got %q", got)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.themeOpen {
+		t.Fatal("expected ESC to close theme modal")
+	}
+	if got := m.ActiveTheme().ID; got != "mocha" {
+		t.Fatalf("expected ESC to revert theme back to 'mocha', got %q", got)
+	}
+	if saved := LoadSavedTheme(cfgPath); saved != "" {
+		t.Fatalf("expected ESC cancel not to write config, got %q", saved)
+	}
+
+	// Re-open, arrow down twice to "synthwave", press ENTER -> applies & saves
+	m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if got := m.ActiveTheme().ID; got != "synthwave" {
+		t.Fatalf("expected live preview of 'synthwave', got %q", got)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.themeOpen {
+		t.Fatal("expected ENTER to close theme modal")
+	}
+	if got := m.ActiveTheme().ID; got != "synthwave" {
+		t.Fatalf("expected active theme 'synthwave' after ENTER, got %q", got)
+	}
+	if saved := LoadSavedTheme(cfgPath); saved != "synthwave" {
+		t.Fatalf("expected saved theme 'synthwave' in %s, got %q", cfgPath, saved)
+	}
+
+	// A fresh Model using the same config path should automatically restore "synthwave"
+	m2 := NewModel(newMockPlayer(), songs, nil)
+	if got := m2.ActiveTheme().ID; got != "synthwave" {
+		t.Fatalf("expected new model to restore saved theme 'synthwave', got %q", got)
+	}
+
+	// Every built-in theme must render cleanly at standard 100x30 dimensions without overflow
+	for _, th := range BuiltInThemes {
+		if !m2.SetTheme(th.ID) {
+			t.Fatalf("SetTheme(%q) failed", th.ID)
+		}
+		m2.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+		v := m2.View()
+		if gotH := lipgloss.Height(v.Content); gotH != 30 {
+			t.Fatalf("theme %q rendered height %d, want 30", th.ID, gotH)
+		}
+		if gotW := lipgloss.Width(v.Content); gotW > 100 {
+			t.Fatalf("theme %q rendered width %d > 100", th.ID, gotW)
+		}
+	}
+}

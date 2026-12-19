@@ -436,6 +436,7 @@ func (m *Model) renderPresetStrip(totalWidth, stripHeight int) string {
 }
 
 func (m *Model) renderPresetStripButtons(totalWidth int) string {
+	th := m.theme
 	count := len(DefaultPresets)
 	// Distribute exact totalWidth across all 10 buttons with 0 overflow.
 	baseW := totalWidth / count
@@ -451,29 +452,29 @@ func (m *Model) renderPresetStripButtons(totalWidth int) string {
 		isLoading := m.presetLoading == p.Key
 
 		// Bank color theme: Genres (1-5) use Cyan/Purple; Decades (6-0) use Amber/Pink.
-		borderColor := colorPurple
-		keyBg := colorPurple
-		labelFg := colorCyan
+		borderColor := th.Purple
+		keyBg := th.Purple
+		labelFg := th.Cyan
 		if p.Group == "decade" {
-			borderColor = colorPink
-			keyBg = colorAmber
-			labelFg = colorAmber
+			borderColor = th.Pink
+			keyBg = th.Amber
+			labelFg = th.Amber
 		}
 
 		led := "─"
 		ledColor := borderColor
 		if isLoading {
-			borderColor = colorAmber
-			keyBg = colorAmber
-			labelFg = colorAmber
+			borderColor = th.Amber
+			keyBg = th.Amber
+			labelFg = th.Amber
 			led = "◌"
-			ledColor = colorAmber
+			ledColor = th.Amber
 		} else if isActive {
-			borderColor = colorPhosphor
-			keyBg = colorPhosphor
-			labelFg = colorPhosphor
+			borderColor = th.Phosphor
+			keyBg = th.Phosphor
+			labelFg = th.Phosphor
 			led = "●"
-			ledColor = colorPhosphor
+			ledColor = th.Phosphor
 		}
 
 		innerW := max(4, btnW-2) // inside left & right box borders
@@ -481,7 +482,7 @@ func (m *Model) renderPresetStripButtons(totalWidth int) string {
 		// Top border: ╭●[7]──╮  or ╭─[7]──╮
 		keyBadge := lipgloss.NewStyle().
 			Bold(true).
-			Foreground(colorDarkBg).
+			Foreground(th.BadgeFg).
 			Background(keyBg).
 			Render("[" + p.Key + "]")
 
@@ -508,7 +509,7 @@ func (m *Model) renderPresetStripButtons(totalWidth int) string {
 		midText := strings.Repeat(" ", padL) + lbl + strings.Repeat(" ", padR)
 		midSt := lipgloss.NewStyle().Bold(isActive || isLoading).Foreground(labelFg)
 		if isActive {
-			midSt = midSt.Background(colorHeaderBg)
+			midSt = midSt.Background(th.HeaderBg)
 		}
 		midLine := borderSt.Render("│") + midSt.Render(midText) + borderSt.Render("│")
 
@@ -524,7 +525,8 @@ func (m *Model) renderPresetStripButtons(totalWidth int) string {
 }
 
 func (m *Model) renderPresetStripCompact(totalWidth int) string {
-	sepStyle := lipgloss.NewStyle().Background(colorDarkBg)
+	th := m.theme
+	sepStyle := lipgloss.NewStyle().Background(th.DarkBg)
 	sep := sepStyle.Render(" ")
 
 	var parts []string
@@ -533,22 +535,22 @@ func (m *Model) renderPresetStripCompact(totalWidth int) string {
 		isActive := m.activePreset == p.Key
 		isLoading := m.presetLoading == p.Key
 
-		keyBg := colorPurple
-		lblFg := colorCyan
+		keyBg := th.Purple
+		lblFg := th.Cyan
 		if p.Group == "decade" {
-			keyBg = colorAmber
-			lblFg = colorAmber
+			keyBg = th.Amber
+			lblFg = th.Amber
 		}
 		if isLoading {
-			keyBg = colorAmber
-			lblFg = colorAmber
+			keyBg = th.Amber
+			lblFg = th.Amber
 		} else if isActive {
-			keyBg = colorPhosphor
-			lblFg = colorPhosphor
+			keyBg = th.Phosphor
+			lblFg = th.Phosphor
 		}
 
-		keyStyle := lipgloss.NewStyle().Bold(true).Foreground(colorDarkBg).Background(keyBg)
-		lblStyle := lipgloss.NewStyle().Bold(isActive).Foreground(lblFg).Background(colorHeaderBg)
+		keyStyle := lipgloss.NewStyle().Bold(true).Foreground(th.BadgeFg).Background(keyBg)
+		lblStyle := lipgloss.NewStyle().Bold(isActive).Foreground(lblFg).Background(th.HeaderBg)
 
 		lbl := p.ShortLabel
 		if totalWidth >= 90 {
