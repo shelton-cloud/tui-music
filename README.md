@@ -66,9 +66,8 @@ When you add new music to your NAS and want to re-index:
 | `D` / `X` | Remove highlighted track from the Upcoming Queue |
 | `-` / `+` | Volume Down / Up ($\pm 5\%$) |
 | `,` / `.` | Seek Backward / Forward ($\pm 5\text{s}$) |
-| `1` / `2` / `M` | Switch Left Pane between `[1] YT Music & Mixtape` and `[2] NAS Library Tree` |
-| `TAB` | Switch focus between Left Pane and Upcoming Queue |
-| `ENTER` | Play selected track or expand/collapse folder in NAS Tree |
+| `M` | Open on-demand Library & Mixtape drawer (`NAS Library Tree` & `★ Mixtape` tabs) |
+| `ENTER` | Play selected track in Queue (or expand/play inside Library drawer) |
 | `Q` | Quit application |
 
 See [PORT_NOTES.md](PORT_NOTES.md) for architecture details.

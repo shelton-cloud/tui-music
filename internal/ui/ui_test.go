@@ -728,3 +728,124 @@ func TestAudioReactiveWaveLoudPeaksVsSilence(t *testing.T) {
 		t.Fatalf("expected live silence to settle wave flat (<0.05), got %v", silentVal)
 	}
 }
+
+func TestHiFiDeckLayoutAndLibraryDrawer(t *testing.T) {
+	mp := newMockPlayer()
+	songs := []library.Song{
+		{Path: "/music/Van Halen/1984/02 Jump.mp3", Title: "Jump", Artist: "Van Halen", Album: "1984", Year: 1984},
+		{Path: "/music/Led Zeppelin/IV/04 Stairway.mp3", Title: "Stairway to Heaven", Artist: "Led Zeppelin", Album: "Led Zeppelin IV", Year: 1971},
+	}
+
+	m := NewModel(mp, songs, nil)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	// Feed a few audio peaks so the hero VU visualizer draws real Braille peaks
+	for i := 0; i < 40; i++ {
+		lvl := 0.25 + 0.65*float64(i%5)/4.0
+		m.Update(playerStateMsg(player.State{
+			Paused:        false,
+			TimePos:       62,
+			Duration:      241,
+			PeakLevel:     lvl,
+			RMSLevel:      lvl * 0.6,
+			HasAudioLevel: true,
+		}))
+		m.Update(tickMsg(time.Now()))
+	}
+
+	mainView := m.View()
+	for _, want := range []string{"NASA TUI", "CrO2", "0dB", "-12", "-24", "UPCOMING QUEUE", "[M]"} {
+		if !strings.Contains(mainView.Content, want) {
+			t.Fatalf("expected Hi-Fi deck main view to contain %q", want)
+		}
+	}
+	// Library tree folders should be tucked away in the [M] drawer, not front-and-center
+	if strings.Contains(mainView.Content, "▸ 📁") {
+		t.Fatal("expected NAS library tree folders to stay out of the main radio view until [M] is pressed")
+	}
+
+	// Press 'm' -> opens Library & Mixtape drawer modal
+	m.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
+	if !m.libraryOpen {
+		t.Fatal("expected 'm' to open Library & Mixtape drawer")
+	}
+	drawerView := m.View()
+	if !drawerView.AltScreen {
+		t.Fatal("expected Library drawer to remain on alt screen")
+	}
+	for _, want := range []string{"NAS LIBRARY", "MIXTAPE", "▸ 📁"} {
+		if !strings.Contains(drawerView.Content, want) {
+			t.Fatalf("expected Library drawer to contain %q", want)
+		}
+	}
+
+	// TAB switches between NAS Library and Mixtape tabs inside the drawer
+	prevMode := m.leftMode
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if m.leftMode == prevMode {
+		t.Fatal("expected TAB inside Library drawer to toggle between NAS Library and Mixtape")
+	}
+	m.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
+	if m.leftMode != modeNASTree {
+		t.Fatal("expected '1' inside Library drawer to select NAS Library tab")
+	}
+
+	// Expand Artist -> Album -> activate Track -> plays immediately and closes drawer
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // expand artist
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})  // album
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // expand album
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})  // track
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // play track
+	if m.libraryOpen {
+		t.Fatal("expected playing a track from Library drawer to close drawer back to Hi-Fi deck")
+	}
+
+	// Re-open and verify ESC closes cleanly
+	m.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.libraryOpen {
+		t.Fatal("expected ESC to close Library drawer")
+	}
+}
+
+func TestCassetteDeckUniformGeometryAndTapePacks(t *testing.T) {
+	mp := newMockPlayer()
+	songs := []library.Song{
+		{Path: "/music/Van Halen/1984/02 Jump.mp3", Title: "Jump", Artist: "Van Halen", Album: "1984", Year: 1984},
+	}
+	m := NewModel(mp, songs, nil)
+	m.duration = 200
+
+	// Tape pack unwinds from left (full at 0%) to right (full at 100%)
+	lStart, rStart := tapePackRings(0.0, 3)
+	lEnd, rEnd := tapePackRings(1.0, 3)
+	if lStart != "▓▓▓" || rStart != "   " {
+		t.Fatalf("at 0%% expected full left pack and empty right pack, got left=%q right=%q", lStart, rStart)
+	}
+	if lEnd != "   " || rEnd != "▓▓▓" {
+		t.Fatalf("at 100%% expected empty left pack and full right pack, got left=%q right=%q", lEnd, rEnd)
+	}
+
+	// Verify every row of Grand (43 cols) and Medium (35 cols) has exact uniform display width
+	for _, playing := range []bool{true, false} {
+		m.isPlaying = playing
+		for frame := 0; frame < 4; frame++ {
+			m.reelIndex = frame
+			for _, pct := range []float64{0.0, 0.5, 1.0} {
+				grand := m.renderGrandCassette(pct, 10)
+				for idx, line := range strings.Split(grand, "\n") {
+					if w := lipgloss.Width(line); w != 43 {
+						t.Fatalf("grand cassette row %d (playing=%v frame=%d pct=%.1f): width=%d, want 43; line=%q",
+							idx, playing, frame, pct, w, line)
+					}
+				}
+				med := m.renderMediumCassette(pct)
+				for idx, line := range strings.Split(med, "\n") {
+					if w := lipgloss.Width(line); w != 35 {
+						t.Fatalf("medium cassette row %d (playing=%v frame=%d pct=%.1f): width=%d, want 35; line=%q",
+							idx, playing, frame, pct, w, line)
+					}
+				}
+			}
+		}
+	}
+}
