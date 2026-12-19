@@ -374,9 +374,41 @@ var supportedExtensions = map[string]bool{
 }
 
 var (
-	leadingTrackNumRe = regexp.MustCompile(`^(?:\d{1,2}\s*-\s*)?\d{1,3}(?:\s*[-._]\s*|\s+)`)
-	trailingYearRe    = regexp.MustCompile(`\s*[\(\[]((?:19|20)\d{2})[\)\]]\s*$`)
+	leadingTrackNumRe  = regexp.MustCompile(`^(?:\d{1,2}\s*-\s*)?\d{1,3}(?:\s*[-._]\s*|\s+)`)
+	trailingYearRe     = regexp.MustCompile(`\s*[\(\[]((?:19|20)\d{2})[\)\]]\s*$`)
+	id3GenrePrefixRe   = regexp.MustCompile(`^\(\d+\)\s*`)
 )
+
+func cleanGenre(genre string) string {
+	g := strings.Join(strings.Fields(strings.TrimSpace(genre)), " ")
+	if g == "" {
+		return ""
+	}
+	g = strings.TrimSpace(id3GenrePrefixRe.ReplaceAllString(g, ""))
+	switch strings.ToLower(g) {
+	case "", "other", "unknown", "none", "genre", "misc":
+		return ""
+	}
+	if _, err := strconv.Atoi(g); err == nil {
+		return ""
+	}
+	// Collapse duplicated genre strings (e.g. "Alternative Alternative" -> "Alternative").
+	parts := strings.Fields(g)
+	if len(parts) >= 2 && len(parts)%2 == 0 {
+		half := len(parts) / 2
+		same := true
+		for i := 0; i < half; i++ {
+			if !strings.EqualFold(parts[i], parts[half+i]) {
+				same = false
+				break
+			}
+		}
+		if same {
+			g = strings.Join(parts[:half], " ")
+		}
+	}
+	return g
+}
 
 func hasAudioExtension(name string) bool {
 	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(name)))
@@ -436,7 +468,7 @@ func NormalizeSong(s Song) Song {
 	norm.Title = strings.TrimSpace(norm.Title)
 	norm.Artist = strings.TrimSpace(norm.Artist)
 	norm.Album = strings.TrimSpace(norm.Album)
-	norm.Genre = strings.TrimSpace(norm.Genre)
+	norm.Genre = cleanGenre(norm.Genre)
 
 	// 1. Recover missing Artist / Album from structured .../Artist/Album/Track.ext paths
 	artist, album := deriveArtistAlbum(norm)

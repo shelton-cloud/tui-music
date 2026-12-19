@@ -435,3 +435,167 @@ func TestPresetVarietyCapArtistSeparationAndTags(t *testing.T) {
 		t.Fatalf("expected Jazz-tagged Miles Davis track to match LOUNGE preset by Genre tag, got %+v", got)
 	}
 }
+
+func TestPresetStrictMatchingExcludesFalsePositivesAndKaraoke(t *testing.T) {
+	rng := rand.New(rand.NewSource(99))
+	p60s, _ := FindPreset("6")
+	p70s, _ := FindPreset("7")
+	p80s, _ := FindPreset("8")
+	p00s, _ := FindPreset("0")
+
+	songs := []library.Song{
+		// Previously leaked into 80s via "Atavan Halen" containing "van halen"
+		{
+			Path:   "/Volumes/music/Fall Out Boy/From Under The Cork Tree/07 7 Minutes In Heaven (Atavan Halen).mp3",
+			Title:  "7 Minutes In Heaven (Atavan Halen)",
+			Artist: "Fall Out Boy",
+			Album:  "From Under The Cork Tree",
+			Year:   0,
+		},
+		// Previously leaked into 70s via "Kings And Queens" containing "queen"
+		{
+			Path:   "/Volumes/music/30 Seconds To Mars/Kings And Queens - Single/02 Kings And Queens (Album Version).mp3",
+			Title:  "Kings And Queens (Album Version)",
+			Artist: "30 Seconds To Mars",
+			Album:  "Kings And Queens - Single",
+			Year:   0,
+		},
+		// Previously leaked into 80s via "Fuck The Police" containing "the police"
+		{
+			Path:   "/Volumes/music/N.W.A./Straight Outta Compton/02 Fuck The Police.mp3",
+			Title:  "Fuck The Police",
+			Artist: "N.W.A.",
+			Album:  "Straight Outta Compton",
+			Year:   0,
+		},
+		// Previously leaked into 80s via "Punk Goes 80's" containing "80's"
+		{
+			Path:   "/Volumes/music/Motion City Soundtrack/Punk Goes 80's/05 Pop Song 89.mp3",
+			Title:  "Pop Song 89",
+			Artist: "Motion City Soundtrack",
+			Album:  "Punk Goes 80's",
+			Year:   0,
+		},
+		// Cover album with its recording year (2005) belongs in 00s, never 80s
+		{
+			Path:   "/Volumes/music/Emery/Punk Goes 80's/03 Holding Out For A Hero.mp3",
+			Title:  "Holding Out For A Hero",
+			Artist: "Emery",
+			Album:  "Punk Goes 80's",
+			Year:   2005,
+		},
+		// Karaoke / sound-alike tracks must be excluded even with an 80s Year tag
+		{
+			Path:   "/Volumes/music/Countdown Singers/100 Hits of the 80s/01 Take On Me.mp3",
+			Title:  "Take On Me",
+			Artist: "Countdown Singers",
+			Album:  "100 Hits of the 80s",
+			Year:   1985,
+		},
+		// Partial artist name collision ("Queens of the Stone Age" must not match "queen")
+		{
+			Path:   "/Volumes/music/Queens of the Stone Age/Songs for the Deaf/02 No One Knows.mp3",
+			Title:  "No One Knows",
+			Artist: "Queens of the Stone Age",
+			Album:  "Songs for the Deaf",
+			Year:   0,
+		},
+		// Legitimate fallback matches when Year == 0
+		{
+			Path:   "/Volumes/music/Beatles/Help/01 Help!.mp3",
+			Title:  "Help!",
+			Artist: "Beatles",
+			Album:  "Help",
+			Year:   0,
+		},
+		{
+			Path:   "/Volumes/music/Eric Clapton & B.B. King/Riding With The King/01 Track.mp3",
+			Title:  "Riding With The King",
+			Artist: "Eric Clapton & B.B. King",
+			Album:  "Riding With The King",
+			Year:   0,
+		},
+		{
+			Path:   "/Volumes/music/Van Halen/1984/02 Jump.mp3",
+			Title:  "Jump",
+			Artist: "Van Halen",
+			Album:  "1984",
+			Year:   1984,
+		},
+	}
+
+	got70s := MatchPresetSongs(songs, p70s, rng, 50)
+	if len(got70s) != 0 {
+		t.Fatalf("expected 0 false-positive matches in 70s, got %+v", got70s)
+	}
+
+	got80s := MatchPresetSongs(songs, p80s, rng, 50)
+	if len(got80s) != 1 || got80s[0].Artist != "Van Halen" {
+		t.Fatalf("expected only Van Halen in 80s (excluding FOB, N.W.A., Punk Goes 80's, Countdown Singers), got %+v", got80s)
+	}
+
+	got60s := MatchPresetSongs(songs, p60s, rng, 50)
+	if len(got60s) != 2 {
+		t.Fatalf("expected Beatles + Eric Clapton & B.B. King in 60s fallback, got %+v", got60s)
+	}
+
+	got00s := MatchPresetSongs(songs, p00s, rng, 50)
+	artists00s := make(map[string]bool)
+	for _, s := range got00s {
+		artists00s[s.Artist] = true
+	}
+	if !artists00s["Fall Out Boy"] || !artists00s["Emery"] || !artists00s["Motion City Soundtrack"] {
+		t.Fatalf("expected Fall Out Boy, Emery (2005 cover), and Motion City Soundtrack in 00s, got %+v", got00s)
+	}
+}
+
+func TestRealSongsJSONDecadeIntegrity(t *testing.T) {
+	songs, err := library.Load("../../songs.json")
+	if err != nil {
+		t.Skipf("skipping real songs.json integrity check: %v", err)
+	}
+	rng := rand.New(rand.NewSource(1234))
+
+	for _, preset := range DefaultPresets {
+		matchedAll := MatchPresetSongs(songs, preset, rng, 0)
+		sampled := MatchPresetSongs(songs, preset, rng, maxPresetQueueTracks)
+
+		artists := make(map[string]bool)
+		minYr, maxYr := 9999, 0
+		for _, s := range matchedAll {
+			artists[s.Artist] = true
+			if strings.EqualFold(s.Artist, "Countdown Singers") {
+				t.Fatalf("preset [%s] %s included excluded karaoke artist Countdown Singers", preset.Key, preset.Label)
+			}
+			if preset.Group == "decade" && s.Year > 0 {
+				if s.Year < preset.YearMin || s.Year > preset.YearMax {
+					t.Fatalf("preset [%s] %s included out-of-decade track %q by %q (year=%d)",
+						preset.Key, preset.Label, s.Title, s.Artist, s.Year)
+				}
+				if s.Year < minYr {
+					minYr = s.Year
+				}
+				if s.Year > maxYr {
+					maxYr = s.Year
+				}
+			}
+			if preset.Key == "8" && strings.EqualFold(s.Artist, "Fall Out Boy") {
+				t.Fatalf("80s station must not include Fall Out Boy, got %+v", s)
+			}
+			if preset.Key == "7" && strings.EqualFold(s.Artist, "30 Seconds To Mars") {
+				t.Fatalf("70s station must not include 30 Seconds To Mars, got %+v", s)
+			}
+		}
+
+		if len(sampled) == 0 {
+			t.Fatalf("preset [%s] %s matched 0 tracks", preset.Key, preset.Label)
+		}
+		if preset.Group == "decade" {
+			t.Logf("[%s] %-6s | pool=%4d tracks (%3d artists) | years=%d-%d | queue=%2d",
+				preset.Key, preset.Label, len(matchedAll), len(artists), minYr, maxYr, len(sampled))
+		} else {
+			t.Logf("[%s] %-6s | pool=%4d tracks (%3d artists) | queue=%2d",
+				preset.Key, preset.Label, len(matchedAll), len(artists), len(sampled))
+		}
+	}
+}

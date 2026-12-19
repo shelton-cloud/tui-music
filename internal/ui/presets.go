@@ -17,16 +17,17 @@ import (
 // artist/album/path keywords, deals tracks round-robin by artist for maximum variety,
 // and falls back to a curated YouTube Music search query when the NAS is offline.
 type Preset struct {
-	Key        string
-	Label      string
-	ShortLabel string
-	FullName   string
-	Group      string // "genre" (1-5) or "decade" (6-0)
-	YTQuery    string
-	Genres     []string // Optional ID3/MP4 genre tag substrings (case-insensitive)
-	YearMin    int      // Optional inclusive start year for decade presets
-	YearMax    int      // Optional inclusive end year for decade presets
-	Keywords   []string
+	Key                string
+	Label              string
+	ShortLabel         string
+	FullName           string
+	Group              string // "genre" (1-5) or "decade" (6-0)
+	YTQuery            string
+	Genres             []string // Optional ID3/MP4 genre tag substrings (case-insensitive)
+	YearMin            int      // Optional inclusive start year for decade presets
+	YearMax            int      // Optional inclusive end year for decade presets
+	Keywords           []string // Artist keywords matched strictly against normalized Artist (never titles/paths)
+	CompilationFolders []string // Exact compilation album/folder names matched only when Year == 0
 }
 
 const (
@@ -80,11 +81,11 @@ var DefaultPresets = []Preset{
 		YTQuery:    "indie acoustic jam band chill mix",
 		Genres:     []string{"indie", "acoustic", "jam", "folk", "singer-songwriter", "singer/songwriter", "americana", "chill"},
 		Keywords: []string{
-			"dave matthews", "john mayer", "death cab for cutie", "minus the bear",
-			"coldplay", "copeland", "mutemath", "the fray", "the derek trucks band",
-			"ben folds five", "jack's mannequin", "margot & the nuclear",
-			"counting crows", "hootie & the blowfish", "the rocket summer",
-			"anthony green", "bryan shelton",
+			"dave matthews", "dave matthews band", "john mayer", "death cab for cutie",
+			"minus the bear", "coldplay", "copeland", "mutemath", "the fray",
+			"the derek trucks band", "ben folds five", "jack's mannequin",
+			"margot & the nuclear so and so's", "counting crows", "hootie & the blowfish",
+			"the rocket summer", "anthony green", "bryan shelton",
 		},
 	},
 	{
@@ -111,7 +112,7 @@ var DefaultPresets = []Preset{
 		Genres:     []string{"jazz", "blues", "swing", "lounge", "soul", "easy listening", "vocal", "big band", "bossa nova"},
 		Keywords: []string{
 			"frank sinatra", "dean martin", "michael buble", "b.b. king",
-			"chuck berry", "the derek trucks band", "santana", "jazz", "blues",
+			"chuck berry", "the derek trucks band", "santana",
 		},
 	},
 	{
@@ -121,54 +122,58 @@ var DefaultPresets = []Preset{
 		FullName:   "60s Classics",
 		Group:      "decade",
 		YTQuery:    "60s classic rock oldies hits",
-		YearMin:    1960,
-		YearMax:    1969,
+		YearMin:            1960,
+		YearMax:            1969,
+		CompilationFolders: []string{"60's music", "60s music", "60's hits", "60s hits"},
 		Keywords: []string{
-			"beatles", "jimi hendrix", "the rolling stones", "chuck berry",
-			"frank sinatra", "dean martin", "b.b. king", "60s", "60's",
+			"the beatles", "jimi hendrix", "the rolling stones", "chuck berry",
+			"frank sinatra", "dean martin", "b.b. king",
 		},
 	},
 	{
-		Key:        "7",
-		Label:      "70s",
-		ShortLabel: "70s",
-		FullName:   "70s Classic Rock",
-		Group:      "decade",
-		YTQuery:    "70s classic rock greatest hits",
-		YearMin:    1970,
-		YearMax:    1979,
+		Key:                "7",
+		Label:              "70s",
+		ShortLabel:         "70s",
+		FullName:           "70s Classic Rock",
+		Group:              "decade",
+		YTQuery:            "70s classic rock greatest hits",
+		YearMin:            1970,
+		YearMax:            1979,
+		CompilationFolders: []string{"70's music", "70s music", "70's hits", "70s hits"},
 		Keywords: []string{
-			"led zeppelin", "ac/dc", "ac_dc", "aerosmith", "boston", "queen",
+			"led zeppelin", "ac/dc", "aerosmith", "boston", "queen",
 			"pink floyd", "santana", "the rolling stones", "eagles",
-			"fleetwood mac", "lynyrd skynyrd", "70s", "70's",
+			"fleetwood mac", "lynyrd skynyrd",
 		},
 	},
 	{
-		Key:        "8",
-		Label:      "80s",
-		ShortLabel: "80s",
-		FullName:   "80s Hits & Rock",
-		Group:      "decade",
-		YTQuery:    "80s rock pop greatest hits",
-		YearMin:    1980,
-		YearMax:    1989,
+		Key:                "8",
+		Label:              "80s",
+		ShortLabel:         "80s",
+		FullName:           "80s Hits & Rock",
+		Group:              "decade",
+		YTQuery:            "80s rock pop greatest hits",
+		YearMin:            1980,
+		YearMax:            1989,
+		CompilationFolders: []string{"80's music", "80s music", "80's hits", "80s hits"},
 		Keywords: []string{
 			"van halen", "michael jackson", "prince", "the police", "u2",
-			"huey lewis", "genesis", "metallica", "weird al", "steve vai",
-			"bon jovi", "journey", "def leppard", "guns n' roses", "80s", "80's",
+			"huey lewis & the news", "genesis", "metallica", "weird al yankovic",
+			"steve vai", "bon jovi", "journey", "def leppard", "guns n' roses",
 		},
 	},
 	{
-		Key:        "9",
-		Label:      "90s",
-		ShortLabel: "90s",
-		FullName:   "90s Alt & Rock",
-		Group:      "decade",
-		YTQuery:    "90s alternative rock greatest hits",
-		YearMin:    1990,
-		YearMax:    1999,
+		Key:                "9",
+		Label:              "90s",
+		ShortLabel:         "90s",
+		FullName:           "90s Alt & Rock",
+		Group:              "decade",
+		YTQuery:            "90s alternative rock greatest hits",
+		YearMin:            1990,
+		YearMax:            1999,
+		CompilationFolders: []string{"90's music", "90s music", "90's hits", "90s hits"},
 		Keywords: []string{
-			"90's music", "90s", "foo fighters", "green day", "hootie & the blowfish",
+			"foo fighters", "green day", "hootie & the blowfish",
 			"counting crows", "third eye blind", "weezer", "sublime",
 			"red hot chili peppers", "smashing pumpkins", "nine inch nails",
 			"rage against the machine", "offspring", "dave matthews band",
@@ -176,24 +181,24 @@ var DefaultPresets = []Preset{
 		},
 	},
 	{
-		Key:        "0",
-		Label:      "00s",
-		ShortLabel: "00s",
-		FullName:   "00s Emo & Pop-Punk",
-		Group:      "decade",
-		YTQuery:    "2000s pop punk emo alternative rock hits",
-		YearMin:    2000,
-		YearMax:    2009,
+		Key:                "0",
+		Label:              "00s",
+		ShortLabel:         "00s",
+		FullName:           "00s Emo & Pop-Punk",
+		Group:              "decade",
+		YTQuery:            "2000s pop punk emo alternative rock hits",
+		YearMin:            2000,
+		YearMax:            2009,
+		CompilationFolders: []string{"00's music", "00s music", "2000s music", "2000s hits"},
 		Keywords: []string{
 			"blink-182", "fall out boy", "jimmy eat world", "dashboard confessional",
 			"paramore", "taking back sunday", "the killers", "all time low",
 			"yellowcard", "new found glory", "motion city soundtrack",
 			"the starting line", "anberlin", "the used", "hawthorne heights",
-			"senses fail", "cartel", "the academy is", "the all-american rejects",
+			"senses fail", "cartel", "the academy is...", "the all-american rejects",
 			"bayside", "story of the year", "say anything", "emery", "finch",
 			"saosin", "armor for sleep", "further seems forever", "thursday",
 			"the maine", "four year strong", "set your goals", "angels & airwaves",
-			"00s", "2000s",
 		},
 	},
 }
@@ -208,7 +213,89 @@ func FindPreset(key string) (Preset, bool) {
 	return Preset{}, false
 }
 
+// isExcludedFromPresets filters out karaoke / sound-alike tribute acts so
+// automatic station presets stay focused on original artists.
+func isExcludedFromPresets(norm library.Song) bool {
+	artist := strings.ToLower(strings.TrimSpace(norm.Artist))
+	if artist == "countdown singers" || strings.Contains(artist, "karaoke") ||
+		strings.Contains(artist, "sound-alike") || strings.Contains(artist, "soundalike") {
+		return true
+	}
+	return false
+}
+
+func normalizeArtistToken(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.ReplaceAll(s, "’", "'")
+	s = strings.Join(strings.Fields(s), " ")
+	return s
+}
+
+func stripLeadingThe(s string) string {
+	return strings.TrimPrefix(s, "the ")
+}
+
+// artistMatchesKeyword matches a preset artist keyword strictly against the
+// normalized Artist field (never song titles, albums, or file paths). It handles
+// optional leading "The " and collaboration credits (e.g., "Eric Clapton & B.B. King").
+func artistMatchesKeyword(artist, keyword string) bool {
+	a := normalizeArtistToken(artist)
+	kw := normalizeArtistToken(keyword)
+	if a == "" || kw == "" {
+		return false
+	}
+	if a == kw || stripLeadingThe(a) == stripLeadingThe(kw) {
+		return true
+	}
+
+	// Split common collaboration delimiters and check each participating artist exactly.
+	replacer := strings.NewReplacer(
+		" featuring ", "|",
+		" feat. ", "|",
+		" feat ", "|",
+		" ft. ", "|",
+		" ft ", "|",
+		" with ", "|",
+		" & ", "|",
+		" + ", "|",
+		", ", "|",
+		"(", "|",
+		")", "|",
+	)
+	for _, part := range strings.Split(replacer.Replace(a), "|") {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		if p == kw || stripLeadingThe(p) == stripLeadingThe(kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesCompilationFolder(norm library.Song, folders []string) bool {
+	if len(folders) == 0 {
+		return false
+	}
+	albumLower := strings.ToLower(strings.TrimSpace(norm.Album))
+	if strings.Contains(albumLower, "punk goes") || strings.Contains(albumLower, "tribute") {
+		return false
+	}
+	for _, folder := range folders {
+		f := strings.ToLower(strings.TrimSpace(folder))
+		if albumLower == f {
+			return true
+		}
+	}
+	return false
+}
+
 func presetMatchesSong(norm library.Song, preset Preset) bool {
+	if isExcludedFromPresets(norm) {
+		return false
+	}
+
 	// Decade presets trust an explicit Year tag (or filename year) when present.
 	if preset.YearMin > 0 && preset.YearMax > 0 && norm.Year > 0 {
 		return norm.Year >= preset.YearMin && norm.Year <= preset.YearMax
@@ -224,12 +311,16 @@ func presetMatchesSong(norm library.Song, preset Preset) bool {
 		}
 	}
 
-	// Fallback/boost: match curated artist/album/path keywords.
-	haystack := strings.ToLower(norm.Artist + " " + norm.Album + " " + norm.Path)
+	// Fallback/boost: match curated artist keywords strictly against Artist (never titles/paths).
 	for _, kw := range preset.Keywords {
-		if strings.Contains(haystack, kw) {
+		if artistMatchesKeyword(norm.Artist, kw) {
 			return true
 		}
+	}
+
+	// Optional decade compilation folder fallback (only reached when Year == 0).
+	if matchesCompilationFolder(norm, preset.CompilationFolders) {
+		return true
 	}
 	return false
 }
